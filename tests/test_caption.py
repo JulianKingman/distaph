@@ -53,8 +53,8 @@ def test_interval_fallback_and_summary(env):
 
 def test_scene_detect_path(env):
     make_cut_clip(env.intake / "cutty.mov")
-    ingest = run("ingest", env)
-    assert len(ingest["ingested"]) == 1
+    ingest = run("scan", env)
+    assert len(ingest["new"]) == 1
     report = run("caption", env)
 
     c = report["captioned"][0]
@@ -77,7 +77,7 @@ def test_rerun_skips_captioned_and_explicit_recaption_replaces(env):
 def test_junk_frame_retries_at_nudged_time(env):
     make_clip(env.intake / "long.mov", duration=8, freq=440,
               creation_time="2026-01-05T10:00:00.000000Z")
-    run("ingest", env)
+    run("scan", env)
     # grid for an 8s clip is [5.0]; the VLM "collapses" on that frame, so the
     # nudged 7.0 frame is used instead
     report = run("caption", env, env_extra={"STUB_VLM_JUNK_STEMS": "5.0"})
@@ -93,7 +93,7 @@ def test_all_black_clip_errors_without_burning_vlm(env):
          "-f", "lavfi", "-i", "color=black:d=8:s=320x240:r=30",
          "-c:v", "libx264", "-preset", "ultrafast",
          str(env.intake / "black.mov")], check=True, capture_output=True)
-    run("ingest", env)
+    run("scan", env)
     r = run("caption", env, expect_ok=False)
     assert r.returncode == 1
     report = json.loads(r.stdout)
@@ -110,9 +110,9 @@ def test_unset_model_dies(env):
     assert r.returncode == 1 and "bake-off" in r.stderr
 
 
-def test_missing_media_reports_error(env):
+def test_offline_media_is_skipped_not_an_error(env):
     ingest_pair(env)
-    victim = rows(env, "SELECT path FROM clip WHERE is_canonical_audio = 1")[0]
+    victim = rows(env, "SELECT id, path FROM clip WHERE is_canonical_audio = 1")[0]
     os.remove(victim["path"])
-    r = run("caption", env, expect_ok=False)
-    assert r.returncode == 1
+    r = run("caption", env)
+    assert r["offline"] == [victim["id"]] and len(r["captioned"]) == 1

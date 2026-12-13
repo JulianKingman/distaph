@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""import-projects — one-time: bring the old vault's projects into the app.
+
+Reads vault/projects/**.md (slug from frontmatter, title from the first
+heading, aliases kept as notes) and creates any project that isn't there yet.
+Run it once when moving an existing library to the app; running it again
+adds nothing new.
+
+Usage: scripts/import-projects [--vault DIR] [--config PATH] [--db PATH] [--json]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import commit_library, die, load_config, open_db
+from engine.projects import import_vault
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--vault", help="default: <library>/vault")
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    vault = Path(args.vault) if args.vault else Path(cfg["_root"]) / "vault"
+    if not (vault / "projects").is_dir():
+        die(f"no projects folder in {vault}")
+    conn = open_db(cfg, args.db)
+    added = import_vault(conn, vault)
+    saved = commit_library(cfg, conn, f"import {len(added)} project(s) from the vault")
+    if args.as_json:
+        print(json.dumps({"added": added, "saved": saved}, indent=2))
+    else:
+        print(f"imported {len(added)} project(s)")
+        for s in added:
+            print(f"  {s}")
+
+
+if __name__ == "__main__":
+    main()

@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import die, load_config, open_db, require_drive
+from common import Progress, die, load_config, open_db, playable_path
 
 SCENE_THRESHOLD = 0.35
 INTERVAL_S = 30.0
@@ -113,10 +113,10 @@ def main():
     ap.add_argument("--db")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--json", action="store_true", dest="as_json")
+    ap.add_argument("--progress", action="store_true")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    require_drive(cfg)
     model_repo = vlm_model(cfg)
     conn = open_db(cfg, args.db)
 
@@ -129,7 +129,7 @@ def main():
             clips.append(row)
     else:
         clips = conn.execute(
-            "SELECT * FROM clip WHERE id NOT IN "
+            "SELECT * FROM clip WHERE removed_at IS NULL AND id NOT IN "
             "(SELECT DISTINCT clip_id FROM keyframe) ORDER BY capture_date").fetchall()
         if args.limit:
             clips = clips[: args.limit]
@@ -157,13 +157,16 @@ def main():
             raise RuntimeError(f"VLM returned no content (raw: {text[:80]!r})")
         return cleaned
 
-    report = {"model": model_repo, "captioned": [], "errors": []}
+    report = {"model": model_repo, "captioned": [], "offline": [], "errors": []}
+    progress = Progress(args.progress, len(clips), "caption")
     for clip in clips:
-        path = Path(clip["path"])
-        if not path.exists():
-            report["errors"].append({"clip_id": clip["id"],
-                                     "error": f"media missing: {path}"})
+        progress.item(clip["source_name"] or clip["id"])
+        found = playable_path(conn, clip["id"])
+        if found is None:
+            report["offline"].append(clip["id"])  # its drive isn't connected
+            progress.step()
             continue
+        path = Path(found)
         t0 = time.time()
         try:
             times, method = keyframe_times(path, clip["duration_s"])
@@ -198,6 +201,7 @@ def main():
                 captions="\n".join(f"- {g}" for g in gist)), [])
         except RuntimeError as e:
             report["errors"].append({"clip_id": clip["id"], "error": str(e)})
+            progress.step()
             continue
 
         input_hash = hashlib.sha256("\n".join(captions).encode()).hexdigest()
@@ -217,6 +221,7 @@ def main():
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        progress.step()
         report["captioned"].append({
             "clip_id": clip["id"], "keyframes": len(kept_times), "method": method,
             "skipped_frames": skipped, "wall_s": round(time.time() - t0, 1)})

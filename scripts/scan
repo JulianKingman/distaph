@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""scan — catalog footage where it lives, in every available source.
+
+Per specs/09-native-app.md: files are recognized by a quick fingerprint
+(size + sampled chunks), never copied, moved or renamed. New footage becomes
+a clip; a known file at a new path is followed (moved) or recorded as an
+identical copy; files gone from an available source are marked missing.
+Offline sources are skipped, not errors.
+
+Usage: scripts/scan [PATH ...] [--config PATH] [--db PATH] [--progress] [--json]
+  With PATHs: only those files/folders (they must be inside a source).
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import Progress, load_config, open_db
+from engine.scan import scan
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("paths", nargs="*")
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    ap.add_argument("--progress", action="store_true")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    conn = open_db(cfg, args.db)
+    prog = Progress(args.progress, 0, "scan")
+
+    def on_file(done, total, label):
+        prog.total, prog.done = total, done
+        prog.item(label)
+
+    report = scan(conn, cfg, only=args.paths or None, progress=on_file)
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"{len(report['new'])} new, {len(report['moved'])} moved, "
+              f"{len(report['copies'])} copies, {len(report['missing'])} missing, "
+              f"{report['unchanged']} unchanged")
+        for s in report["offline_sources"]:
+            print(f"  offline: {s}")
+        for e in report["errors"]:
+            print(f"  ERROR {e['file']}: {e['error']}")
+    sys.exit(1 if report["errors"] else 0)
+
+
+if __name__ == "__main__":
+    main()

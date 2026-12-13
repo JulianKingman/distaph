@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import die, load_config, open_db, require_drive
+from common import Progress, die, load_config, open_db, playable_path
 
 
 def whisper_model(cfg: dict) -> str:
@@ -63,10 +63,10 @@ def main():
     ap.add_argument("--db")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--json", action="store_true", dest="as_json")
+    ap.add_argument("--progress", action="store_true")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    require_drive(cfg)
     model = whisper_model(cfg)
     conn = open_db(cfg, args.db)
 
@@ -79,26 +79,30 @@ def main():
             clips.append(row)
     else:
         clips = conn.execute(
-            "SELECT * FROM clip WHERE is_canonical_audio = 1 "
+            "SELECT * FROM clip WHERE is_canonical_audio = 1 AND removed_at IS NULL "
             "AND transcribed_at IS NULL ORDER BY capture_date").fetchall()
         if args.limit:
             clips = clips[: args.limit]
 
     import mlx_whisper  # deferred: slow import, and --help shouldn't need it
 
-    report = {"model": model, "transcribed": [], "errors": []}
+    report = {"model": model, "transcribed": [], "offline": [], "errors": []}
+    progress = Progress(args.progress, len(clips), "transcribe")
     for clip in clips:
-        path = Path(clip["path"])
-        if not path.exists():
-            report["errors"].append({"clip_id": clip["id"],
-                                     "error": f"media missing: {path}"})
+        progress.item(clip["source_name"] or clip["id"])
+        found = playable_path(conn, clip["id"])
+        if found is None:
+            report["offline"].append(clip["id"])  # its drive isn't connected
+            progress.step()
             continue
+        path = Path(found)
         t0 = time.time()
         try:
             result = mlx_whisper.transcribe(
                 str(path), path_or_hf_repo=model, word_timestamps=True)
         except Exception as e:
             report["errors"].append({"clip_id": clip["id"], "error": str(e)})
+            progress.step()
             continue
 
         gen = clip["transcribe_gen"] + 1
@@ -117,6 +121,7 @@ def main():
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        progress.step()
         report["transcribed"].append({
             "clip_id": clip["id"], "gen": gen, "segments": len(rows),
             "language": result["language"], "wall_s": round(time.time() - t0, 1)})

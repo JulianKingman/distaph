@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""process — do all waiting work on new footage, reporting progress.
+
+Per specs/09-native-app.md ("Processing is manual"): the app's Process button
+runs this. Stages, each skipping work already done:
+
+  scan        find new, moved and missing files in every available source
+  thumbnails  a picture per clip
+  transcribe  what's said (Whisper)
+  caption     what's seen (Qwen2.5-VL keyframe descriptions)
+  suggest     project suggestions per shoot (Qwen2.5-VL)
+  duplicates  clips that look like the same footage
+  index       search embeddings
+then the library is written out as text and committed.
+
+Output is JSON Lines on stdout, one event per line, for the app:
+  {"event": "start", "stages": [...]}
+  {"event": "stage", "stage": "transcribe"}
+  {"event": "progress", "stage": ..., "done": 3, "total": 12, "item": ..., "eta_s": 95}
+  {"event": "stage_done", "stage": ..., "ok": true, "summary": "...", "problems": [...]}
+  {"event": "done", "ok": true, "problems": [...]}
+Problems are plain sentences, not log lines.
+
+Usage: scripts/process [--stages a,b,...] [--config PATH] [--db PATH]
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import commit_library, load_config, open_db
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+STAGES = {
+    "scan": "scan",
+    "thumbnails": "thumbs",
+    "transcribe": "transcribe",
+    "caption": "caption",
+    "suggest": "suggest",
+    "duplicates": "dupes",
+    "index": "embed",
+}
+VERB = {"scan": "read", "thumbnails": "make a thumbnail for",
+        "transcribe": "transcribe", "caption": "describe the frames of",
+        "suggest": "suggest projects for", "duplicates": "compare",
+        "index": "index"}
+
+
+def emit(**event):
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+def summarize(stage: str, r: dict) -> str:
+    if stage == "scan":
+        bits = [f"{len(r.get('new', []))} new"]
+        for k, label in (("moved", "moved"), ("copies", "copies"), ("missing", "missing")):
+            if r.get(k):
+                bits.append(f"{len(r[k])} {label}")
+        if r.get("offline_sources"):
+            bits.append(f"{len(r['offline_sources'])} source(s) offline")
+        return ", ".join(bits)
+    if stage == "thumbnails":
+        return f"{r.get('made', 0)} made"
+    if stage == "transcribe":
+        return f"{len(r.get('transcribed', []))} transcribed"
+    if stage == "caption":
+        return f"{len(r.get('captioned', []))} described"
+    if stage == "suggest":
+        return f"{len(r.get('shoots', []))} shoot(s) suggested"
+    if stage == "duplicates":
+        return f"{len(r.get('pairs', []))} possible duplicate(s)"
+    if stage == "index":
+        return f"{sum((r.get('embedded') or {}).values())} texts indexed"
+    return ""
+
+
+def problems(stage: str, r: dict) -> list[str]:
+    out = []
+    for e in r.get("errors", []) or []:
+        who = e.get("file") or e.get("clip_id") or e.get("shoot") or ""
+        name = Path(who).name if "/" in str(who) else who
+        out.append(f"Couldn't {VERB[stage]} {name}: {e.get('error')}")
+    offline = r.get("offline") or []
+    if offline:
+        out.append(f"{len(offline)} clip(s) skipped because their drive isn't connected.")
+    for s in r.get("offline_sources", []) or []:
+        out.append(f"Source offline (not connected): {s}")
+    return out
+
+
+def run_stage(stage: str, passthrough: list[str]) -> dict:
+    child = os.environ.get("DISTAPH_CHILD_PYTHON")
+    cmd = ([child] if child else []) + [str(SCRIPTS_DIR / STAGES[stage]), "--json",
+                                        "--progress"] + passthrough
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    started, tail = time.time(), []
+    first_done_at = None
+    for line in proc.stderr:
+        line = line.strip()
+        try:
+            p = json.loads(line)["progress"]
+        except (ValueError, KeyError, TypeError):
+            if line:
+                tail = (tail + [line])[-5:]
+            continue
+        done, total = p.get("done", 0), p.get("total", 0)
+        eta = None
+        if done and total:
+            if first_done_at is None:
+                first_done_at = time.time()
+            eta = round((time.time() - started) / done * (total - done))
+        emit(event="progress", stage=stage, done=done, total=total,
+             item=p.get("item"), eta_s=eta)
+    out = proc.stdout.read()
+    proc.wait()
+    try:
+        report = json.loads(out[out.index("{"):])
+    except ValueError:
+        report = {"errors": [{"error": " ".join(tail) or "it stopped unexpectedly"}]}
+    report["exit"] = proc.returncode
+    if proc.returncode != 0 and not report.get("errors"):
+        report["errors"] = [{"error": " ".join(tail) or f"exit code {proc.returncode}"}]
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--stages", help="comma-separated subset, in pipeline order")
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    wanted = list(STAGES)
+    if args.stages:
+        asked = [s.strip() for s in args.stages.split(",") if s.strip()]
+        unknown = [s for s in asked if s not in STAGES]
+        if unknown:
+            emit(event="done", ok=False, problems=[f"Unknown stage: {', '.join(unknown)}"])
+            sys.exit(2)
+        wanted = [s for s in STAGES if s in asked]
+    passthrough = []
+    if args.config:
+        passthrough += ["--config", args.config]
+    if args.db:
+        passthrough += ["--db", args.db]
+
+    emit(event="start", stages=wanted)
+    all_problems, ok = [], True
+    for stage in wanted:
+        emit(event="stage", stage=stage)
+        r = run_stage(stage, passthrough)
+        probs = problems(stage, r)
+        all_problems += probs
+        stage_ok = r["exit"] == 0
+        ok = ok and stage_ok
+        emit(event="stage_done", stage=stage, ok=stage_ok, summary=summarize(stage, r),
+             problems=probs)
+
+    conn = open_db(cfg, args.db)
+    saved = commit_library(cfg, conn, f"process: {', '.join(wanted)}")
+    emit(event="done", ok=ok, problems=all_problems, saved=saved)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

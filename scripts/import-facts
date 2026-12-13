@@ -21,10 +21,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import FACT_TABLES, die, load_config, open_db
+from common import EXPORT_TABLES, die, load_config, open_db
 
 # Insert order respects foreign keys: clips before the rows that reference them.
-ORDER = ["clip", "segment", "keyframe", "clip_project"]
+ORDER = ["project", "clip", "file", "segment", "keyframe", "clip_project",
+         "dupe_pair", "video", "video_item"]
 
 
 def main():
@@ -51,10 +52,11 @@ def main():
     conn.execute("BEGIN")
     try:
         if args.replace:
+            conn.execute("DELETE FROM proposal")  # refers to clips; regenerated
             for table in reversed(ORDER):
                 conn.execute(f"DELETE FROM {table}")
         for table in ORDER:
-            assert table in FACT_TABLES
+            assert table in EXPORT_TABLES
             f = src / f"{table}.jsonl"
             n = 0
             if f.exists():

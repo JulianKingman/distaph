@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import die, load_config, open_db, require_drive
+from common import die, load_config, open_db
 
 ID_RE = re.compile(r"\b(?:seg|clip|kf)_[A-Za-z0-9]+(?:_r\d+_\d+|_\d+)?\b")
 ECHO_RE = re.compile(r"<!--\s*(.*?)\s*-->")
@@ -75,7 +75,6 @@ def main():
         die("nothing to validate: pass --cut and/or --narrative")
 
     cfg = load_config(args.config)
-    require_drive(cfg)
     conn = open_db(cfg, args.db)
 
     refs = gather_refs(args)

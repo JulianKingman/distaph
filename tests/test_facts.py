@@ -1,9 +1,9 @@
-"""export-facts / import-facts round-trip (specs/08-library-and-launcher.md)."""
+"""export-facts / import-facts round-trip (specs/08 and 09)."""
 
 import json
 import sqlite3
 
-from conftest import make_clip, run_script
+from conftest import make_clip, run_process, run_script
 
 
 def table(db, sql):
@@ -15,7 +15,7 @@ def table(db, sql):
 def test_round_trip_rebuilds_facts_without_embeddings(env, tmp_path):
     make_clip(env.intake / "a.mov", duration=4, freq=440,
               creation_time="2024-05-01T10:00:00Z")
-    run_script("sync", env)
+    run_process(env)
     before = {t: table(env.db, f"SELECT * FROM {t} ORDER BY 1")
               for t in ("clip", "segment", "keyframe")}
     assert before["segment"]
@@ -41,7 +41,7 @@ def test_round_trip_rebuilds_facts_without_embeddings(env, tmp_path):
 
 def test_import_refuses_nonempty_db_without_replace(env, tmp_path):
     make_clip(env.intake / "a.mov", duration=3, freq=550)
-    run_script("sync", env)
+    run_process(env)
     out = tmp_path / "facts"
     run_script("export-facts", env, "--out", str(out))
     r = run_script("import-facts", env, "--from", str(out), expect_ok=False)

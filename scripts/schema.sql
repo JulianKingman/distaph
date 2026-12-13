@@ -1,30 +1,52 @@
--- v1 schema — authoritative definition in specs/02-data-model.md.
--- Applied idempotently by scripts/common.py on every DB open.
+-- Schema for the app era (specs/09-native-app.md). Applied idempotently by
+-- scripts/common.py on every DB open.
+--
+-- A clip is a piece of footage, identified by its content. A file is one place
+-- that footage lives; a clip can have several (identical copies) and its
+-- files can move. Distaph never copies, moves or renames footage.
 
 CREATE TABLE IF NOT EXISTS clip (
-    id            TEXT PRIMARY KEY,   -- clip_<hash-prefix>
-    display_name  TEXT,               -- <topic>_<hash-prefix>; label, not identity
-    source_name   TEXT,               -- original filename at intake (provenance; take-group pairing)
-    path          TEXT NOT NULL,      -- current known location
-    content_hash  TEXT NOT NULL UNIQUE,
+    id            TEXT PRIMARY KEY,   -- clip_<fingerprint prefix>
+    fingerprint   TEXT NOT NULL UNIQUE, -- size + sampled chunks (common.fingerprint)
+    size_bytes    INTEGER NOT NULL,
+    path          TEXT NOT NULL,      -- the file Distaph plays: first present copy
+    source_name   TEXT,               -- file name (take-group pairing, display)
     duration_s    REAL,
     fps           REAL,
-    start_tc      TEXT,               -- embedded source timecode if present
-    capture_date  TEXT,               -- ISO8601; from metadata, NOT file mtime
-    capture_date_source TEXT,         -- 'embedded' | 'inferred' | 'manual' | 'mtime-fallback'
+    start_tc      TEXT,
+    capture_date  TEXT,               -- ISO8601; embedded metadata or set by you, never mtime
+    capture_date_source TEXT,         -- 'embedded' | 'manual'
     codec         TEXT,
     width         INTEGER,
     height        INTEGER,
+    signature     TEXT,               -- frame hashes for duplicate detection (dupes.py)
     clip_summary  TEXT,
     clip_summary_input_hash TEXT,
     visual_summary TEXT,
     visual_summary_input_hash TEXT,
-    take_group    TEXT,               -- groups simultaneous angles of ONE take
+    take_group    TEXT,
     is_canonical_audio INTEGER NOT NULL DEFAULT 1,
     ingested_at   TEXT NOT NULL,
     transcribed_at TEXT,
-    transcribe_gen INTEGER NOT NULL DEFAULT 0
+    transcribe_gen INTEGER NOT NULL DEFAULT 0,
+    suggested_at  TEXT,               -- project suggestion attempted (scripts/suggest)
+    reviewed_at   TEXT,               -- project question answered in the Inbox
+    removed_at    TEXT,               -- a duplicate you removed (files in the Trash)
+    merged_into   TEXT                -- the clip you kept instead
 );
+
+CREATE TABLE IF NOT EXISTS file (
+    path          TEXT PRIMARY KEY,
+    clip_id       TEXT NOT NULL REFERENCES clip(id),
+    size_bytes    INTEGER NOT NULL,
+    mtime         REAL NOT NULL DEFAULT 0, -- not exported; 0 after a rebuild = re-check once
+    status        TEXT NOT NULL DEFAULT 'present', -- 'present' | 'missing' | 'trashed'
+    full_hash     TEXT,               -- sha256 of every byte; only when confirming a delete
+    keep_copy     INTEGER NOT NULL DEFAULT 0, -- you chose to keep this copy (e.g. a backup)
+    first_seen    TEXT NOT NULL,
+    last_seen     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS file_clip ON file(clip_id);
 
 CREATE TABLE IF NOT EXISTS segment (
     id            TEXT PRIMARY KEY,   -- seg_<clip>_r<gen>_<nnnn>
@@ -48,15 +70,62 @@ CREATE TABLE IF NOT EXISTS keyframe (
 );
 
 CREATE TABLE IF NOT EXISTS embedding (
-    ref_type      TEXT NOT NULL,      -- 'segment' | 'summary' | 'keyframe'
+    ref_type      TEXT NOT NULL,      -- 'segment' | 'keyframe' | 'visual_summary'
     ref_id        TEXT NOT NULL,
     model         TEXT NOT NULL,
     vec           BLOB NOT NULL,
     PRIMARY KEY (ref_type, ref_id, model)
 );
 
+CREATE TABLE IF NOT EXISTS project (
+    slug          TEXT PRIMARY KEY,   -- path-like: kingman-studios/mask-projections
+    title         TEXT NOT NULL,
+    notes         TEXT,               -- what belongs here; also read by the tagger
+    created_at    TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS clip_project (
     clip_id       TEXT NOT NULL REFERENCES clip(id),
-    project       TEXT NOT NULL,
+    project       TEXT NOT NULL REFERENCES project(slug) ON UPDATE CASCADE,
+    decided_at    TEXT NOT NULL,
     PRIMARY KEY (clip_id, project)
+);
+
+-- Suggestions, not decisions: regenerable, so not exported.
+CREATE TABLE IF NOT EXISTS proposal (
+    clip_id       TEXT NOT NULL REFERENCES clip(id),
+    project       TEXT NOT NULL,      -- an existing slug, or the slug a new project would get
+    title         TEXT NOT NULL,      -- display name (the new project's name when is_new)
+    is_new        INTEGER NOT NULL DEFAULT 0,
+    reason        TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    PRIMARY KEY (clip_id, project)
+);
+
+CREATE TABLE IF NOT EXISTS dupe_pair (
+    a             TEXT NOT NULL REFERENCES clip(id),  -- a < b
+    b             TEXT NOT NULL REFERENCES clip(id),
+    distance      REAL NOT NULL,      -- mean frame-hash difference, 0 = identical frames
+    status        TEXT NOT NULL DEFAULT 'open', -- 'open' | 'same' | 'different'
+    kept          TEXT,
+    found_at      TEXT NOT NULL,
+    decided_at    TEXT,
+    PRIMARY KEY (a, b)
+);
+
+CREATE TABLE IF NOT EXISTS video (
+    id            TEXT PRIMARY KEY,   -- vid_<n>
+    title         TEXT NOT NULL,
+    prompt        TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS video_item (
+    video_id      TEXT NOT NULL REFERENCES video(id) ON DELETE CASCADE,
+    idx           INTEGER NOT NULL,
+    segment_id    TEXT NOT NULL REFERENCES segment(id),
+    note          TEXT,
+    PRIMARY KEY (video_id, idx)
 );

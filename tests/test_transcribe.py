@@ -73,12 +73,10 @@ def test_unset_model_dies(env):
     assert r.returncode == 1 and "bake-off" in r.stderr
 
 
-def test_missing_media_reports_error(env):
+def test_offline_media_is_skipped_not_an_error(env):
     ingest_pair(env)
-    victim = rows(env, "SELECT path FROM clip WHERE is_canonical_audio = 1")[0]
+    victim = rows(env, "SELECT id, path FROM clip WHERE is_canonical_audio = 1")[0]
     os.remove(victim["path"])
-    r = run("transcribe", env, expect_ok=False)
-    assert r.returncode == 1
-    report = json.loads(r.stdout)
-    assert "media missing" in report["errors"][0]["error"]
+    report = run("transcribe", env)
+    assert report["offline"] == [victim["id"]] and report["errors"] == []
     assert rows(env, "SELECT * FROM segment") == []

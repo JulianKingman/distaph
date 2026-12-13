@@ -1,0 +1,304 @@
+#!/usr/bin/env -S uv run --script --quiet
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["sentence-transformers"]
+# ///
+"""engine-server — the app's connection to Distaph's engine.
+
+One long-running process per app window: requests come in as JSON Lines on
+stdin, answers go out as JSON Lines on stdout.
+
+  -> {"id": 1, "cmd": "library.clips", "args": {"project": "music"}}
+  <- {"id": 1, "ok": true, "result": {...}}
+  <- {"id": 2, "ok": false, "error": "a sentence a person can read"}
+
+Every change the app makes goes through here (or a job), so the app, the
+command line and Claude all see the same library. After a change, the
+library is written out as text and committed once things go quiet for a few
+seconds (and on exit), so a burst of Inbox clicks is one commit, not fifty.
+
+Usage: scripts/engine-server [--config PATH] [--db PATH]
+"""
+
+import argparse
+import json
+import os
+import select
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import commit_library, load_config, open_db, resolve_path, sources
+from engine import inbox, jobs, library, projects, search, settings, videos
+
+SAVE_AFTER_IDLE_S = 4.0
+EXPECTED = (ValueError, KeyError, RuntimeError, inbox.InboxError,
+            projects.ProjectError, videos.VideoError)
+
+
+class Server:
+    def __init__(self, config_path, db_path):
+        self.config_path, self.db_path = config_path, db_path
+        self.cfg = load_config(config_path)
+        self.conn = open_db(self.cfg, db_path)
+        self.dirty_since = None
+        self.changes: list[str] = []
+
+    def reload_config(self):
+        self.cfg = load_config(self.config_path)
+
+    def changed(self, what: str):
+        self.dirty_since = time.time()
+        self.changes.append(what)
+
+    def save(self):
+        if self.dirty_since is None:
+            return "nothing to save"
+        summary = "; ".join(dict.fromkeys(self.changes))[:200]
+        out = commit_library(self.cfg, self.conn, f"app: {summary}")
+        self.dirty_since, self.changes = None, []
+        return out
+
+    # ------------------------------------------------------------ commands
+
+    def handle(self, cmd: str, a: dict):
+        c, cfg = self.conn, self.cfg
+        embedder = cfg.get("models", {}).get("embedder")
+
+        if cmd == "app.status":
+            return {"library": cfg["_root"], "stats": library.stats(c, cfg),
+                    "pending": library.pending(c, cfg, embedder),
+                    "inbox": inbox.count(c), "jobs": jobs.running(cfg)}
+
+        if cmd == "library.clips":
+            return library.clips(c, cfg, **a)
+        if cmd == "library.clip":
+            return library.clip(c, cfg, a["id"])
+        if cmd == "library.save":
+            return self.save()
+
+        if cmd == "inbox.items":
+            return inbox.items(c, cfg)
+        if cmd == "inbox.count":
+            return inbox.count(c)
+        if cmd == "inbox.assign":
+            r = inbox.assign(c, a["clip_ids"], a.get("projects", []), a.get("new_projects"))
+            self.changed(f"filed {len(a['clip_ids'])} clip(s) in {', '.join(r['projects'])}")
+            return r
+        if cmd == "inbox.unassign":
+            inbox.unassign(c, a["clip_id"], a["project"])
+            self.changed(f"took {a['clip_id']} out of {a['project']}")
+            return None
+        if cmd == "inbox.no_project":
+            inbox.no_project(c, a["clip_ids"])
+            self.changed(f"{len(a['clip_ids'])} clip(s) in no project")
+            return None
+        if cmd == "inbox.set_date":
+            inbox.set_date(c, a["clip_ids"], a["date"])
+            self.changed(f"dated {len(a['clip_ids'])} clip(s) {a['date']}")
+            return None
+        if cmd == "inbox.dupe_same":
+            r = inbox.dupe_same(c, a["a"], a["b"], a["keep"])
+            self.changed(f"removed duplicate {r['removed']}")
+            return r
+        if cmd == "inbox.dupe_different":
+            inbox.dupe_different(c, a["a"], a["b"])
+            self.changed("not duplicates")
+            return None
+        if cmd == "inbox.copies_keep":
+            r = inbox.copies_keep(c, a["clip_id"], a["keep_path"])
+            self.changed(f"removed {len(r['trashed'])} identical copies")
+            return r
+        if cmd == "inbox.copies_keep_all":
+            inbox.copies_keep_all(c, a["clip_id"])
+            self.changed("kept every copy")
+            return None
+
+        if cmd == "projects.list":
+            return projects.list_all(c)
+        if cmd == "projects.create":
+            r = projects.create(c, a["title"], a.get("parent"), a.get("notes"))
+            self.changed(f"new project {r['slug']}")
+            return r
+        if cmd == "projects.rename":
+            projects.rename(c, a["slug"], a["title"])
+            self.changed(f"renamed project {a['slug']}")
+            return None
+        if cmd == "projects.set_notes":
+            projects.set_notes(c, a["slug"], a.get("notes", ""))
+            self.changed(f"notes for {a['slug']}")
+            return None
+        if cmd == "projects.move":
+            r = projects.move(c, a["slug"], a.get("parent"))
+            self.changed(f"moved project to {r}")
+            return r
+        if cmd == "projects.delete":
+            projects.delete(c, a["slug"])
+            self.changed(f"deleted project {a['slug']}")
+            return None
+
+        if cmd == "search":
+            return search.search(c, cfg, a["query"], level=a.get("level", "segment"),
+                                 k=a.get("k", 30), after=a.get("after"),
+                                 before=a.get("before"), projects=a.get("projects"))
+
+        if cmd == "videos.list":
+            return videos.list_all(c)
+        if cmd == "videos.get":
+            return videos.get(c, cfg, a["id"])
+        if cmd == "videos.create":
+            r = videos.create(c, a["title"], a.get("prompt"))
+            self.changed(f"new video {r['title']}")
+            return r
+        if cmd == "videos.update":
+            videos.update(c, a["id"], a.get("title"), a.get("prompt"))
+            self.changed("video details")
+            return None
+        if cmd == "videos.delete":
+            videos.delete(c, a["id"])
+            self.changed("deleted a video")
+            return None
+        if cmd == "videos.set_items":
+            videos.set_items(c, a["id"], a["items"])
+            self.changed("edited a video")
+            return None
+        if cmd == "videos.add_items":
+            n = videos.add_items(c, a["id"], a["segment_ids"], a.get("note"))
+            self.changed("added to a video")
+            return n
+        if cmd == "videos.shortlist":
+            ids = videos.local_shortlist(c, cfg, a["prompt"], projects=a.get("projects"),
+                                         k=a.get("k", 24))
+            if a.get("id"):
+                videos.set_items(c, a["id"], ids)
+                self.changed("local shortlist")
+            return ids
+        if cmd == "videos.export":
+            r = videos.export(c, cfg, a["id"])
+            if a.get("open"):
+                videos.open_in_resolve(r["fcpxml"])
+            return r
+
+        if cmd == "sources.list":
+            return sources(cfg)
+        if cmd == "sources.add":
+            r = settings.add_source(cfg, a["path"], a.get("name"))
+            self.reload_config()
+            self.changed(f"new source {r['path']}")
+            return r
+        if cmd == "sources.remove":
+            settings.remove_source(cfg, a["path"])
+            self.reload_config()
+            self.changed(f"removed source {a['path']}")
+            return None
+        if cmd == "sources.rename":
+            settings.rename_source(cfg, a["path"], a["name"])
+            self.reload_config()
+            self.changed("renamed a source")
+            return None
+        if cmd == "sources.drop":
+            plan = settings.source_for_drop(cfg, a["paths"])
+            for p in plan["new_sources"]:
+                settings.add_source(cfg, p)
+                self.reload_config()
+            if plan["new_sources"]:
+                self.changed("new source(s) from a drop")
+            job = jobs.start(self.cfg, "process", ["--stages", "scan,thumbnails"],
+                             kind="scan")
+            return {**plan, "job": job}
+
+        if cmd == "settings.models":
+            return settings.models(cfg)
+        if cmd == "settings.claude":
+            return settings.claude_status()
+        if cmd == "settings.paths":
+            return {"library": cfg["_root"], "config": cfg["_path"],
+                    "db": str(resolve_path(cfg, cfg["db"]["path"]))}
+
+        if cmd == "jobs.start":
+            kind = a["kind"]
+            if kind == "process":
+                args = ["--stages", ",".join(a["stages"])] if a.get("stages") else []
+                return jobs.start(cfg, "process", args)
+            if kind == "scan":
+                return jobs.start(cfg, "process", ["--stages", "scan,thumbnails"],
+                                  kind="scan")
+            if kind == "download":
+                repo = a["repo"]
+                return jobs.start(cfg, "download-model", [repo],
+                                  kind=f"download-{repo.replace('/', '--')}")
+            raise ValueError(f"unknown job {kind!r}")
+        if cmd == "jobs.running":
+            return jobs.running(cfg)
+        if cmd == "jobs.read":
+            return jobs.read_log(a["log"], a.get("offset", 0))
+        if cmd == "jobs.latest":
+            return jobs.latest_log(cfg, a["kind"])
+        if cmd == "jobs.stop":
+            return jobs.stop(cfg, a["kind"])
+
+        if cmd == "ping":
+            return "pong"
+        raise ValueError(f"unknown command {cmd!r}")
+
+    # ------------------------------------------------------------ loop
+
+    def reply(self, msg: dict):
+        sys.stdout.write(json.dumps(msg, ensure_ascii=False, default=str) + "\n")
+        sys.stdout.flush()
+
+    def serve(self):
+        fd = sys.stdin.fileno()
+        buf = b""
+        self.reply({"event": "ready", "library": self.cfg["_root"]})
+        while True:
+            timeout = None
+            if self.dirty_since is not None:
+                timeout = max(0.0, self.dirty_since + SAVE_AFTER_IDLE_S - time.time())
+            ready, _, _ = select.select([fd], [], [], timeout)
+            if not ready:
+                self.save()
+                continue
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                if line.strip():
+                    self.dispatch(line)
+        self.save()
+
+    def dispatch(self, line: bytes):
+        try:
+            req = json.loads(line)
+        except ValueError:
+            self.reply({"id": None, "ok": False, "error": "not JSON"})
+            return
+        rid = req.get("id")
+        try:
+            result = self.handle(req.get("cmd", ""), req.get("args") or {})
+            self.reply({"id": rid, "ok": True, "result": result})
+        except EXPECTED as e:
+            msg = e.args[0] if e.args else str(e)
+            self.reply({"id": rid, "ok": False, "error": str(msg)})
+        except SystemExit as e:
+            self.reply({"id": rid, "ok": False, "error": f"stopped: {e}"})
+        except Exception as e:  # a bug: say so plainly, keep serving
+            traceback.print_exc(file=sys.stderr)
+            self.reply({"id": rid, "ok": False,
+                        "error": f"Something went wrong in Distaph: {type(e).__name__}: {e}"})
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    args = ap.parse_args()
+    Server(args.config, args.db).serve()
+
+
+if __name__ == "__main__":
+    main()

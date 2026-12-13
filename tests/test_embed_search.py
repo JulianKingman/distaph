@@ -62,7 +62,7 @@ def test_search_keyframe_level(env):
     pipeline(env)
     r = run("search", env, "caption frame", "--level", "keyframe")
     assert r["results"][0]["id"].startswith("kf_")
-    assert "t" in r["results"][0]
+    assert "t_in" in r["results"][0]
 
 
 def test_search_filters_before_ranking(env):
@@ -82,7 +82,8 @@ def test_search_filters_before_ranking(env):
     assert project["candidates"] == 0  # no confirmed memberships exist yet
 
     conn = sqlite3.connect(env.db)
-    conn.execute("INSERT INTO clip_project VALUES (?, 'music')", (canonical,))
+    conn.execute("INSERT INTO project VALUES ('music', 'Music', NULL, '2026-01-01')")
+    conn.execute("INSERT INTO clip_project VALUES (?, 'music', '2026-01-01')", (canonical,))
     conn.commit()
     project = run("search", env, "second", "--project", "music")
     assert project["candidates"] == 2  # both segments live on the tagged clip
@@ -93,4 +94,4 @@ def test_search_unset_model_dies(env):
     env.cfg.write_text(env.cfg.read_text().replace(
         'embedder = "stub-org/stub-embedder"', 'embedder = "TBD"'))
     r = run("search", env, "anything", expect_ok=False)
-    assert r.returncode == 1 and "bake-off" in r.stderr
+    assert r.returncode == 1 and "no search model set" in r.stderr

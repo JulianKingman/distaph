@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import die, load_config, open_db, require_drive
+from common import Progress, die, load_config, open_db
 
 
 def embedder_config(cfg: dict) -> tuple[str, str]:
@@ -73,10 +73,10 @@ def main():
     ap.add_argument("--config")
     ap.add_argument("--db")
     ap.add_argument("--json", action="store_true", dest="as_json")
+    ap.add_argument("--progress", action="store_true")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    require_drive(cfg)
     model_name, passage_prefix = embedder_config(cfg)
     conn = open_db(cfg, args.db)
 
@@ -100,7 +100,9 @@ def main():
 
     report = {"model": model_name,
               "embedded": {t: 0 for t in ("segment", "keyframe", "visual_summary")}}
+    progress = Progress(args.progress, 1 if targets else 0, "index")
     if targets:
+        progress.item(f"{len(targets)} texts")
         from sentence_transformers import SentenceTransformer  # deferred: slow
         model = SentenceTransformer(model_name)
         t0 = time.time()
@@ -121,6 +123,7 @@ def main():
         for t, _, _ in targets:
             report["embedded"][t] += 1
         report["wall_s"] = round(time.time() - t0, 1)
+        progress.step()
 
     if args.as_json:
         print(json.dumps(report, indent=2))

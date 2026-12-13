@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""restore-names — one-time: give the old archive's files their names back.
+
+Before the app, ingest renamed every file to a code made from its content
+(archive/3f/3fa9c2….mov) and moved it into the archive. The old database
+still records each file's original name (clip.source_name). This renames
+each archive file back to that name, in the archive folder itself, so the
+folder can become an ordinary source (specs/09-native-app.md, "Starting
+fresh").
+
+Nothing changes without --apply: the default is a preview. Name clashes get
+" (2)", " (3)"… Empty two-letter folders are removed afterwards.
+
+Usage: scripts/restore-names --old-db PATH --archive DIR [--apply] [--json]
+"""
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+
+def plan(old_db: Path, archive: Path) -> dict:
+    conn = sqlite3.connect(f"file:{old_db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    moves, missing, taken = [], [], set()
+    for r in conn.execute("SELECT id, path, source_name FROM clip ORDER BY source_name"):
+        src = Path(r["path"])
+        if not src.exists():
+            missing.append({"clip_id": r["id"], "path": str(src)})
+            continue
+        name = r["source_name"] or src.name
+        stem, suffix = Path(name).stem, Path(name).suffix or src.suffix
+        dest, n = archive / f"{stem}{suffix}", 2
+        while str(dest) in taken or (dest.exists() and dest != src):
+            dest = archive / f"{stem} ({n}){suffix}"
+            n += 1
+        taken.add(str(dest))
+        if dest != src:
+            moves.append({"from": str(src), "to": str(dest)})
+    return {"moves": moves, "missing": missing}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--old-db", required=True)
+    ap.add_argument("--archive", required=True)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    archive = Path(args.archive)
+    if not archive.is_dir():
+        print(f"error: archive folder not found (is the drive connected?): {archive}",
+              file=sys.stderr)
+        sys.exit(1)
+    p = plan(Path(args.old_db), archive)
+    done, failed = [], []
+    if args.apply:
+        for m in p["moves"]:
+            try:
+                if Path(m["to"]).exists():
+                    raise OSError("a file with that name appeared meanwhile")
+                os.rename(m["from"], m["to"])
+                done.append(m)
+            except OSError as e:
+                failed.append({**m, "error": str(e)})
+        for d in sorted(archive.iterdir()):
+            if d.is_dir() and len(d.name) == 2 and not any(d.iterdir()):
+                d.rmdir()
+    report = {"applied": args.apply, "renames": len(p["moves"]), "missing": p["missing"],
+              "done": len(done), "failed": failed,
+              **({"preview": p["moves"][:50]} if not args.apply else {})}
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        verb = "Renamed" if args.apply else "Would rename"
+        print(f"{verb} {len(done) if args.apply else len(p['moves'])} file(s) in {archive}")
+        if not args.apply:
+            for m in p["moves"][:20]:
+                print(f"  {Path(m['from']).name}  →  {Path(m['to']).name}")
+            if len(p["moves"]) > 20:
+                print(f"  … and {len(p['moves']) - 20} more")
+            print("Run again with --apply to do it.")
+        for m in p["missing"]:
+            print(f"  not found: {m['path']}")
+        for f in failed:
+            print(f"  FAILED {f['from']}: {f['error']}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

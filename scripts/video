@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""video — read and edit a video's moments from the command line.
+
+This is how Claude fills a video while you watch (specs/09-native-app.md,
+"Claude inside Distaph"): it searches, then adds real segment IDs here. Every
+ID is checked; anything that isn't a real moment is refused.
+
+Usage:
+  scripts/video list
+  scripts/video show VIDEO_ID
+  scripts/video create "Title" [--prompt TEXT]
+  scripts/video add VIDEO_ID SEG_ID [SEG_ID ...] [--note TEXT]
+  scripts/video set VIDEO_ID SEG_ID [SEG_ID ...]      (replace all, in order)
+  scripts/video clear VIDEO_ID
+Common options: [--config PATH] [--db PATH] [--json]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import die, load_config, open_db
+from engine import videos
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=["list", "show", "create", "add", "set", "clear"])
+    ap.add_argument("rest", nargs="*")
+    ap.add_argument("--note")
+    ap.add_argument("--prompt")
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    conn = open_db(cfg, args.db)
+    try:
+        if args.action == "list":
+            out = videos.list_all(conn)
+        elif args.action == "create":
+            if not args.rest:
+                die("give a title")
+            out = videos.create(conn, " ".join(args.rest), args.prompt)
+        else:
+            if not args.rest:
+                die("give a video id (see `video list`)")
+            vid, ids = args.rest[0], args.rest[1:]
+            if args.action == "show":
+                v = videos.get(conn, cfg, vid)
+                out = {"id": v["id"], "title": v["title"], "prompt": v["prompt"],
+                       "moments": [{"n": i["idx"], "segment_id": i["segment_id"],
+                                    "clip": i["source_name"], "said": i["text"],
+                                    "note": i["note"]} for i in v["items"]]}
+            elif args.action == "add":
+                out = {"moments": videos.add_items(conn, vid, ids, args.note)}
+            elif args.action == "set":
+                videos.set_items(conn, vid, ids)
+                out = {"moments": len(ids)}
+            else:
+                videos.set_items(conn, vid, [])
+                out = {"moments": 0}
+    except videos.VideoError as e:
+        die(str(e))
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

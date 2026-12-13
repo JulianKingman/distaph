@@ -44,7 +44,7 @@ def test_build_fcpxml_matches_spike_contract(env):
     assert len(assets) == 1
     src = assets[0].find("media-rep").get("src")
     assert src.startswith("file:///") and not src.startswith("file:////")
-    assert "/archive/" in src
+    assert "/footage/" in src
     # times: 30fps synthetic → frame-grid rationals; offsets accumulate
     # stub segments: [1.5, 2.9] then [0.0, 1.5] → 42 + 45 frames at 30fps
     assert clips[0].get("offset") == "0/30s"
@@ -116,7 +116,7 @@ def test_build_pip_without_sibling_dies(env):
     from conftest import make_clip
     make_clip(env.intake / "solo.mov", duration=3, freq=550,
               creation_time="2026-01-02T10:00:00.000000Z")
-    run("ingest", env)
+    run("scan", env)
     run("transcribe", env)
     solo_seg = rows(env, "SELECT s.id FROM segment s JOIN clip c ON c.id=s.clip_id "
                          "WHERE c.take_group IS NULL LIMIT 1")[0]["id"]

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""dupes — find clips that look like the same footage.
+
+Per specs/09-native-app.md: a pair is proposed only when the lengths match
+(within half a second) AND frames at five points look alike. Frame hashes are
+computed only for clips with a length match, and cached. Pairs land in the
+Inbox; nothing is deleted here.
+
+Usage: scripts/dupes [--config PATH] [--db PATH] [--progress] [--json]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import Progress, load_config, open_db
+from engine import dupes
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    ap.add_argument("--progress", action="store_true")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    conn = open_db(cfg, args.db)
+    prog = Progress(args.progress, 0, "duplicates")
+
+    def on_pair(done, total, label):
+        prog.total, prog.done = total, done
+        prog.item(label)
+
+    report = dupes.find(conn, progress=on_pair)
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"checked {report['checked']} pair(s), found {len(report['pairs'])} "
+              f"possible duplicate(s)")
+    sys.exit(1 if report["errors"] else 0)
+
+
+if __name__ == "__main__":
+    main()

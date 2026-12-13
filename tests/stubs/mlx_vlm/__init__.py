@@ -26,4 +26,21 @@ def generate(model, processor, prompt, image=None, **kwargs):
         if stem in junk_stems:  # simulate the junk-only collapse on this frame
             return SimpleNamespace(text=" addCriterion")
         return SimpleNamespace(text=f"{JUNK}Stub caption of frame {stem}.")
+    if "PROJECTS (slug" in prompt:
+        return SimpleNamespace(text=JUNK + suggest_answer(prompt))
     return SimpleNamespace(text=f"{JUNK}A stub visual summary of the whole clip.")
+
+
+def suggest_answer(prompt):
+    """Project suggestion: the first listed project whose slug appears in the
+    folder line, else the first project, else a new project."""
+    import json
+    import re
+    slugs = re.findall(r"^- (\S+) — ", prompt.split("A SHOOT")[0], re.M)
+    folder = re.search(r"^Folder: (.*)$", prompt, re.M).group(1)
+    if not slugs:
+        return json.dumps({"projects": [], "new_project": {
+            "name": "Stub Project", "parent": None, "reason": "nothing fits"}})
+    pick = next((s for s in slugs if s.split("/")[-1] in folder), slugs[0])
+    return json.dumps({"projects": [{"slug": pick, "reason": f"stub picked {pick}"}],
+                       "new_project": None})
