@@ -30,11 +30,13 @@ def old_library(tmp_path):
         f'[media]\narchive = "{archive}"\nintake = "/nowhere"\n\n'
         '[vault]\npath = "vault"\n\n[models]\nwhisper = "x/y"\n')
     c = sqlite3.connect(lib / "db" / "archive.sqlite")
-    c.execute("CREATE TABLE clip (id TEXT PRIMARY KEY, path TEXT, source_name TEXT)")
-    c.executemany("INSERT INTO clip VALUES (?,?,?)", [
-        ("c1", str(archive / "3f" / "3fa9.mov"), "IMG_1001.MOV"),
-        ("c2", str(archive / "a1" / "a1b2.mov"), "IMG_1001.MOV"),  # same name: gets (2)
-        ("c3", str(archive / "zz" / "gone.mov"), "lost.mov"),
+    c.execute("CREATE TABLE clip (id TEXT PRIMARY KEY, path TEXT, source_name TEXT, "
+              "capture_date TEXT)")
+    c.executemany("INSERT INTO clip VALUES (?,?,?,?)", [
+        # Filmed 9 pm on 3 May in UTC-5: the folder is 3 May, not 4 May.
+        ("c1", str(archive / "3f" / "3fa9.mov"), "IMG_1001.MOV", "2019-05-03T21:00:00-05:00"),
+        ("c2", str(archive / "a1" / "a1b2.mov"), "IMG_1001.MOV", "2019-05-03T22:00:00-05:00"),
+        ("c3", str(archive / "zz" / "gone.mov"), "lost.mov", None),
     ])
     c.commit()
     c.close()
@@ -89,8 +91,9 @@ def test_upgrade_apply_then_restore_names(tmp_path):
 
     r = run("restore-names", lib, "--apply", "--json")
     assert r.returncode == 0, r.stderr
-    names = sorted(p.name for p in archive.iterdir())
-    assert names == ["IMG_1001 (2).MOV", "IMG_1001.MOV"]  # empty code folders removed
+    day = archive / "2019" / "2019-05-03"
+    assert sorted(p.name for p in day.iterdir()) == ["IMG_1001 (2).MOV", "IMG_1001.MOV"]
+    assert sorted(p.name for p in archive.iterdir()) == ["2019"]  # empty code folders removed
 
 
 def test_restore_names_without_upgrade_says_why(tmp_path, env):
@@ -98,3 +101,18 @@ def test_restore_names_without_upgrade_says_why(tmp_path, env):
                        capture_output=True, text=True)
     assert r.returncode != 0
     assert "no old catalog" in r.stderr
+
+
+def test_local_day(monkeypatch):
+    import time
+    sys.path.insert(0, str(SCRIPTS))
+    from engine.media import local_day
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        assert local_day("2026-01-25T03:41:46+00:00") == "2026-01-24"   # UTC: this Mac's day
+        assert local_day("2026-01-24T21:41:46-06:00") == "2026-01-24"   # the camera's own zone
+        assert local_day(None) is None
+    finally:
+        monkeypatch.undo()
+        time.tzset()

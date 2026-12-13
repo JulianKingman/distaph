@@ -179,7 +179,8 @@ class Server:
         if cmd == "videos.export":
             r = videos.export(c, cfg, a["id"])
             if a.get("open"):
-                videos.open_in_resolve(r["fcpxml"])
+                title = videos.get(c, cfg, a["id"])["title"]
+                r["job"] = videos.open_in_resolve(cfg, r, title)
             return r
 
         if cmd == "sources.list":

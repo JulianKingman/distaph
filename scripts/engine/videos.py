@@ -5,7 +5,6 @@ stored — the ID rule from 01-architecture.md, Principle 2."""
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 from common import now_iso, transaction
@@ -149,9 +148,14 @@ def export(conn, cfg, vid: str, *, pad: float = timeline.DEFAULT_PAD_S) -> dict:
             "moments": len(segs), "offline_files": offline}
 
 
-def open_in_resolve(path: str) -> None:
-    """Launch Resolve and show the timeline file. Resolve has no command to
-    import a timeline from outside, so the last step (File > Import >
-    Timeline) is yours."""
-    subprocess.run(["open", "-a", "DaVinci Resolve"], capture_output=True)
-    subprocess.run(["open", "-R", path], capture_output=True)
+def open_in_resolve(cfg, export: dict, title: str) -> dict:
+    """Import the exported timeline into Resolve's open project (a job: it
+    may need to open Resolve and wait for it). Also keeps "Workspace ›
+    Scripts › Import from Distaph" in Resolve's menu, pointing at it."""
+    from common import APP_ROOT
+    from engine import jobs, resolve
+    if not resolve.installed():
+        raise VideoError("DaVinci Resolve isn't installed in /Applications")
+    resolve.remember_last(export["fcpxml"], title)
+    resolve.install_menu_script(APP_ROOT)
+    return jobs.start(cfg, "resolve-import", [export["fcpxml"], title], kind="resolve")

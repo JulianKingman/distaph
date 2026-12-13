@@ -19,7 +19,7 @@ from pathlib import Path
 from common import (full_hash, move_to_trash, now_iso, playable_path,
                     source_for, transaction)
 from engine import projects as projects_mod
-from engine.media import dates_in_text
+from engine.media import dates_in_text, local_day
 
 
 class InboxError(ValueError):
@@ -32,7 +32,7 @@ def shoot_key(clip: dict) -> str:
     """Clips from the same folder captured on the same day form a shoot.
     Undated clips group by folder alone."""
     folder = str(Path(clip["path"]).parent)
-    day = (clip["capture_date"] or "")[:10] or "undated"
+    day = local_day(clip["capture_date"]) or "undated"
     return f"{folder}|{day}"
 
 

@@ -100,7 +100,7 @@ struct VideoEditor: View {
                         Button { playing = true } label: { Label("Play", systemImage: "play.fill") }
                             .disabled(video.items.isEmpty)
                         Button("Open in Resolve") { Task { await export(open: true) } }
-                            .disabled(video.items.isEmpty || working != nil)
+                            .disabled(video.items.isEmpty || working != nil || model.jobs["resolve"] != nil)
                     }
                     Text("\(video.items.count) moments · \(Fmt.duration(video.items.reduce(0) { $0 + ($1.tOut - $1.tIn) }))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -174,8 +174,9 @@ struct VideoEditor: View {
         working = "Writing the timeline…"
         defer { working = nil }
         guard let r = await model.perform("videos.export", ["id": videoID, "open": open], as: ExportResult.self) else { return }
-        var msg = "Timeline written to \(r.fcpxml). In Resolve: File › Import › Timeline, and choose it (it's selected in Finder)."
-        if !r.offlineFiles.isEmpty { msg += " \(r.offlineFiles.count) clip(s) are on a drive that isn't connected." }
+        if let job = r.job { model.jobs["resolve"] = FollowedJob(meta: job) }
+        var msg = "Sending “\(title)” to Resolve…"
+        if !r.offlineFiles.isEmpty { msg += " \(r.offlineFiles.count) clip(s) are on a drive that isn't connected, so they'll be offline in Resolve." }
         model.notice = msg
     }
 }

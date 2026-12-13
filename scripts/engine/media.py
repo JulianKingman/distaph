@@ -32,6 +32,21 @@ def parse_capture_date(probe: dict) -> str | None:
     return None
 
 
+def local_day(iso: str | None) -> str | None:
+    """The day something was filmed, as the person filming saw it: in the
+    date's own time zone when the camera recorded one, otherwise (UTC) in
+    this Mac's time zone. "2026-01-25T03:41:46+00:00" -> "2026-01-24" here."""
+    if not iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return iso[:10]
+    if dt.tzinfo is not None and dt.utcoffset().total_seconds() == 0:
+        dt = dt.astimezone()
+    return dt.date().isoformat()
+
+
 def probe_facts(probe: dict) -> dict:
     fmt = probe.get("format", {})
     video = next((s for s in probe.get("streams", [])

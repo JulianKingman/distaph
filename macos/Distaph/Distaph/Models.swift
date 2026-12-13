@@ -319,6 +319,7 @@ struct ExportResult: Decodable {
     let cut: String
     let moments: Int
     let offlineFiles: [String]
+    let job: JobMeta?
 }
 
 // MARK: Search
@@ -387,13 +388,21 @@ enum Fmt {
         ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
     }
 
-    /// "2019-05-03T10:00:00+00:00" → "3 May 2019"
+    /// The day it was filmed, the way the engine's local_day counts it: in the
+    /// date's own time zone, or this Mac's when the date is in UTC.
+    /// "2026-01-25T03:41:46+00:00" → "24 Jan 2026" (in the US).
     static func day(_ iso: String?) -> String {
         guard let iso, iso.count >= 10 else { return "No date" }
+        var ymd = String(iso.prefix(10))
+        if iso.hasSuffix("+00:00") || iso.hasSuffix("Z"),
+           let instant = ISO8601DateFormatter().date(from: iso.replacingOccurrences(of: "+00:00", with: "Z")) {
+            let c = Calendar.current.dateComponents([.year, .month, .day], from: instant)
+            ymd = String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        }
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")
-        guard let d = f.date(from: String(iso.prefix(10))) else { return String(iso.prefix(10)) }
+        guard let d = f.date(from: ymd) else { return ymd }
         return d.formatted(date: .abbreviated, time: .omitted)
     }
 

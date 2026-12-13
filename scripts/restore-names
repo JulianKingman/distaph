@@ -4,9 +4,11 @@
 Before the app, ingest renamed every file to a code made from its content
 (archive/3f/3fa9c2….mov) and moved it into the archive. The old database
 still records each file's original name (clip.source_name). This renames
-each archive file back to that name, in the archive folder itself, so the
-folder can become an ordinary source (specs/09-native-app.md, "Starting
-fresh").
+each archive file back to that name and files it by the day it was filmed,
+inside the archive folder itself (archive/2026/2026-01-24/IMG_1001.MOV;
+undated files go in archive/Undated/), so the folder becomes an ordinary
+source whose folders match the Inbox's shoots (specs/09-native-app.md,
+"Starting fresh").
 
 Nothing changes without --apply: the default is a preview. Name clashes get
 " (2)", " (3)"… Empty two-letter folders are removed afterwards.
@@ -27,22 +29,26 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import load_config, resolve_path, sources
+from engine.media import local_day
 
 
 def plan(old_db: Path, archive: Path) -> dict:
     conn = sqlite3.connect(f"file:{old_db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     moves, missing, taken = [], [], set()
-    for r in conn.execute("SELECT id, path, source_name FROM clip ORDER BY source_name"):
+    for r in conn.execute("SELECT id, path, source_name, capture_date FROM clip "
+                          "ORDER BY capture_date, source_name"):
         src = Path(r["path"])
         if not src.exists():
             missing.append({"clip_id": r["id"], "path": str(src)})
             continue
         name = r["source_name"] or src.name
         stem, suffix = Path(name).stem, Path(name).suffix or src.suffix
-        dest, n = archive / f"{stem}{suffix}", 2
+        day = local_day(r["capture_date"])
+        folder = archive / day[:4] / day if day else archive / "Undated"
+        dest, n = folder / f"{stem}{suffix}", 2
         while str(dest) in taken or (dest.exists() and dest != src):
-            dest = archive / f"{stem} ({n}){suffix}"
+            dest = folder / f"{stem} ({n}){suffix}"
             n += 1
         taken.add(str(dest))
         if dest != src:
@@ -86,6 +92,7 @@ def main():
             try:
                 if Path(m["to"]).exists():
                     raise OSError("a file with that name appeared meanwhile")
+                Path(m["to"]).parent.mkdir(parents=True, exist_ok=True)
                 os.rename(m["from"], m["to"])
                 done.append(m)
             except OSError as e:

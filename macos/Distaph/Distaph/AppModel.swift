@@ -48,6 +48,7 @@ struct FollowedJob: Equatable {
     var etaS: Int?
     var stageSummaries: [(stage: String, summary: String, ok: Bool)] = []
     var problems: [String] = []
+    var summary: String?
     var finished = false
     var ok = true
     var doneBytes: Int?
@@ -224,7 +225,11 @@ final class AppModel {
                 j.finished = true  // stopped without a final word (e.g. stopped by you)
             }
             jobs[kind] = j
-            if j.finished {
+            if j.finished, kind == "resolve" {
+                jobs[kind] = nil
+                if j.ok { notice = j.summary ?? "Imported into Resolve." }
+                else { alert = j.problems.joined(separator: "\n") }
+            } else if j.finished {
                 await changed()
             } else if read.events.contains(where: { $0.event == "stage_done" }) {
                 await changed()  // new clips show up as each stage finishes
@@ -257,6 +262,7 @@ final class AppModel {
             j.finished = true
             j.ok = e.ok ?? true
             j.problems = e.problems ?? []
+            j.summary = e.summary
         default:
             break
         }

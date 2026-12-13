@@ -131,7 +131,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Copy the built app to the root of this Distaph checkout, where it finds\n# bin/distaph and where Spotlight and Launchpad pick it up.\nDEST=\"${SRCROOT}/../../${FULL_PRODUCT_NAME}\"\nrm -rf \"$DEST\"\n/usr/bin/ditto \"${BUILT_PRODUCTS_DIR}/${FULL_PRODUCT_NAME}\" \"$DEST\"\n# Xcode signs after this step, so sign the copy here (ad hoc: this Mac only).\n/usr/bin/codesign --force --sign - \"$DEST\"\necho \"Installed $DEST\"\n";
+			shellScript = "# Copy the built app to the root of this Distaph checkout, where it finds\n# bin/distaph and where Spotlight and Launchpad pick it up.\nDEST=\"${SRCROOT}/../../${FULL_PRODUCT_NAME}\"\nrm -rf \"$DEST\"\n/usr/bin/ditto \"${BUILT_PRODUCTS_DIR}/${FULL_PRODUCT_NAME}\" \"$DEST\"\n# Xcode signs after this step, so sign the copy here with the same identity.\n/usr/bin/codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\" \"$DEST\"\necho \"Installed $DEST\"\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
@@ -184,11 +184,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JD2G8378HZ;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -211,11 +211,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JD2G8378HZ;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;

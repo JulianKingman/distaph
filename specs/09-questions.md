@@ -27,48 +27,46 @@ each can be reversed.
 
 ## Questions
 
-1. **B-roll with no speech can't go in a video yet.** A video's moments are
-   transcript lines, so silent footage (a shot of the bridge drying, say)
-   can't be a card. Should a moment also be able to be "this clip, from 0:12
-   to 0:20", picked from the clip's frame descriptions or by hand? I think
-   yes; it's the next thing I'd build in the video editor.
-2. **Resolve import is one step short of automatic.** "Open in Resolve" writes
-   the timeline, opens Resolve and shows the file in Finder; you still do
-   File › Import › Timeline. Resolve **Studio** (the paid version) can be
-   scripted to import it directly. Do you have Studio? If so I'll make it one
-   click.
-3. **Where should restored names go?** `restore-names` renames each archive
-   file back to its original name *in the archive folder itself* (flat, no
-   subfolders; clashes get " (2)"). Would you rather they go back into
-   folders, by date for example? Folders by date would also make Inbox
-   "shoots" more meaningful for that old footage.
-4. **Backup drives.** If you keep the same footage on two drives on purpose,
-   the Inbox asks about every file as "identical copies" until you click
-   "Keep every copy". Should a source be markable as a backup, so its copies
-   are never asked about?
-5. **The terminal menu is gone.** The app replaces it. `distaph <command>` still
-   runs every script, and `distaph claude` still opens Claude in the library.
-   OK to drop the menu for good? (Your `/Applications/Distaph` install is the
-   old version and is still running the old menu right now. Nothing here
-   touches it.)
-6. **A file put back from the Trash stays hidden.** After a duplicate is
-   removed, its clip is marked removed. If you drag the file back out of the
-   Trash, Distaph sees the same footage again and leaves it hidden. Should
-   it come back to the Inbox instead?
-7. **Search contacts Hugging Face when it starts.** Loading the search model
-   checks online for updates even when the model is already downloaded (a
-   warning appears in the log). Should everything run offline once models are
-   downloaded? I'd set that by default and only go online for "Download" in
-   Settings.
-8. **Installing the app.** Right now the build copies `Distaph.app` into the
-   checkout folder, signed only for this Mac. Your old install lives at
-   `/Applications/Distaph`. Should the new app replace that install (the
-   folder with `bin/` and `scripts/`, with the app inside), or stay next to
-   this checkout while it's being tried out?
+1. **Silent footage in videos** (open). A *moment* is one card in a video:
+   a stretch of one clip, from a start time to an end time. Today a moment is
+   always one transcript line, with its times taken from when the words were
+   spoken, so footage with no speech can't become a card. The proposal: a
+   moment can also be "this clip, 0:12 to 0:20", found through the frame
+   descriptions or picked by hand while watching. Waiting on your answer.
+2. **Search checks Hugging Face for updates when it loads** (open). That check
+   only looks for newer files of the *same* model. It never finds new models:
+   a better Whisper or Qwen is a different model, which someone has to choose.
+   The proposal: run offline day to day (faster, works without internet, no
+   surprise downloads mid-search), and add "Check for Updates" in Settings
+   that does both checks: newer files of your models, and newer models Distaph
+   recommends. Until you say, the current behaviour stays.
+
+## Answered
+
+- **Resolve:** do both. *Open in Resolve* now imports the timeline straight
+  into the open project, opening Resolve first if needed. It needs Resolve's
+  Preferences › System › General › "External scripting using" set to Local.
+  Distaph also installs **Workspace › Scripts › Import from Distaph** in
+  Resolve, which imports the last exported video from inside Resolve
+  whatever that setting says. The import step itself hasn't been tried
+  against your real Resolve yet: from outside, Resolve refused the
+  connection, most likely because that setting is off.
+- **Restored names go into folders by date:** `archive/2026/2026-01-24/…`,
+  using the day it was filmed in your time zone. Undated files go in
+  `archive/Undated/`.
+- **Backup drives:** no special setting. Distaph only looks at folders you
+  add, so a backup drive you never add is never seen. "Keep every copy"
+  covers copies inside your sources.
+- **The terminal menu** is gone for good.
+- **A file put back from the Trash** stays hidden. No change.
+- **The new app replaces `/Applications/Distaph`.**
 
 ## Decisions made during the build
 
-- **Shoots are folder + day.** Clips with no date group by folder alone.
+- **Shoots are folder + day**, the day counted in the time zone it was
+  filmed in. A date stored in UTC uses this Mac's time zone, so 9 pm
+  footage isn't filed under the next day. Clips with no date group by
+  folder alone.
 - **Duplicate check:** lengths within half a second, then five frames
   compared (at 10/30/50/70/90% of the clip). "Look alike" means an average
   difference of 10 or less on a 0–64 scale. These frames are separate from
@@ -107,8 +105,9 @@ each can be reversed.
 - **`DISTAPH_LIBRARY` overrides the saved library** in the app too, the same
   as on the command line. This is how it was tested without touching your
   library.
-- **The app built into the checkout is signed for this Mac only** (Xcode signs
-  after the copy step, so the copy step signs it itself). Without a
-  signature, macOS on Apple Silicon refuses to run it.
+- **The app is signed with your Apple Development team.** This was your
+  uncommitted change in `/Applications/Distaph`, now in the project. The copy
+  step signs with the same identity, because Xcode signs after the copy step.
+  An unsigned app won't run on Apple Silicon.
 - **Deleting a project** only works when it's empty and has nothing inside it.
 - **Library sort options:** date filmed, recently added, name.

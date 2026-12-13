@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""resolve-import — import a timeline into DaVinci Resolve's open project.
+
+Opens Resolve if it isn't running, waits for it, imports the FCPXML as a new
+timeline and shows it on the Edit page. Prints JSON Lines progress (it runs
+as one of the app's jobs). If Resolve won't accept outside scripts, it says
+how to allow that, or to use Workspace › Scripts › Import from Distaph.
+
+Usage: scripts/resolve-import TIMELINE.fcpxml TITLE [--wait SECONDS]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engine.resolve import ResolveError, import_timeline, installed, open_and_connect
+
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("timeline")
+    ap.add_argument("title")
+    ap.add_argument("--wait", type=float, default=120)
+    args = ap.parse_args()
+
+    emit(event="start", stages=["resolve"])
+    emit(event="stage", stage="resolve")
+    if not installed():
+        emit(event="done", ok=False, problems=["DaVinci Resolve isn't installed in /Applications."])
+        sys.exit(1)
+    resolve = open_and_connect(args.wait, say=lambda t: emit(event="progress", stage="resolve", item=t))
+    if not resolve:
+        emit(event="done", ok=False, problems=[
+            "Couldn't connect to Resolve. In Resolve, set Preferences › System › General › "
+            "“External scripting using” to Local, then try again — or, in Resolve, choose "
+            "Workspace › Scripts › Import from Distaph."])
+        sys.exit(1)
+    emit(event="progress", stage="resolve", item="Importing the timeline…")
+    try:
+        where = import_timeline(resolve, args.timeline, args.title)
+    except ResolveError as e:
+        emit(event="done", ok=False, problems=[str(e)[:1].upper() + str(e)[1:] + "."])
+        sys.exit(1)
+    emit(event="done", ok=True, summary=f"Imported {where}.")
+
+
+if __name__ == "__main__":
+    main()
