@@ -9,14 +9,10 @@ cuts/*.fcpxml
 cuts/*.fcpxmld/
 cuts/*.txt
 
-# Points at your Distaph install; the launcher recreates it.
+# Points at your Distaph install; the app recreates it.
 .claude/skills/distaph
 
-# Launcher job logs and process ids.
+# The app's thumbnails, job logs and locks.
 .distaph/
-
-# Obsidian per-device UI state.
-vault/.obsidian/workspace*
-vault/.obsidian/cache
 
 .DS_Store

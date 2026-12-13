@@ -1,137 +1,102 @@
 ---
 name: distaph
 description: >
-  Operate the user's Distaph library: sync new footage through the fact pipeline,
-  propose project classifications for review, search the corpus, assemble and
-  validate cuts, and maintain narratives. Use when the user says "sync",
-  "apply review", asks to find/search footage or lines, wants a cut/edit/
-  timeline built, or works with clips, segments, narratives, or the vault.
+  Operate the user's Distaph library: search their footage, build videos from
+  real moments (the app's video editor fills in as you add them), suggest
+  projects, and explain what's in the archive. Use when the user asks to find
+  footage or lines, make a video/cut/edit/timeline, or works with clips,
+  segments, projects or videos in their Distaph library.
 ---
 
 # Distaph — operating instructions
 
-You orchestrate deterministic plumbing (the `distaph` commands) over a fact
-layer (SQLite: `db/archive.sqlite`) and a judgment layer (the markdown vault,
-surfaced in Obsidian). You are working inside the user's **library** folder;
-paths below (`vault/`, `cuts/`, `facts/`) are relative to it. The app lives
-elsewhere — never edit it from here. Your job is judgment: choosing, ordering, proposing. The
-scripts' job is facts: probing, transcribing, resolving IDs into files.
-Never do a script's job in-context, and never let judgment bypass the
-review flow.
+You work inside the user's **library** folder. Facts and decisions live in the
+database (`db/archive.sqlite`) and are written out as text in `facts/`. The
+user decides things in the Distaph app; you search, select, order and
+explain. The scripts do the plumbing — run them as `distaph <command>`, never
+do their job in context, and never edit `facts/`, the database or media
+directly.
 
 ## LAW 1 — The ID-only contract
 
-Anywhere your output will touch real footage — a cut, a narrative thread, a
-claim that specific words were spoken — you emit **segment/clip IDs**
-(`seg_<clip>_r<gen>_<nnnn>`, `clip_<hash>`) taken verbatim from a script's
-output (`search`, SQL over the DB). You never construct an ID, never quote
-transcript text as authority, and every ID list passes `distaph validate`
-before `distaph build`. A hallucinated ID fails validation and must be
-reported, not repaired silently.
+Anywhere your output will touch real footage — a video, a claim that specific
+words were spoken — you use **segment/clip IDs** (`seg_<clip>_r<gen>_<nnnn>`,
+`clip_<id>`) taken verbatim from a script's output (`distaph search`, `distaph
+video show`, or read-only SQL). You never construct an ID and never quote
+transcript text as authority. `distaph video` refuses IDs that aren't real;
+report that, don't work around it.
 
-You may write prose freely (summaries, outlines, editorial notes, suggested
-lines to record) — prose is allowed to propose things that don't exist, IDs
-are not.
+Prose is free: outlines, notes, suggested lines to record. Prose may propose
+things that don't exist; IDs may not.
 
-## LAW 2 — Judgments only land via the review note
+## LAW 2 — The user decides projects, dates and duplicates
 
-Classification proposals, date fixes, dupe dismissals: written as checkbox
-lines to the open review note in `vault/review/`, applied only by
-`distaph apply-review` after the human ticks them. Never write to
-`clip_project`, project notes, or `capture_date` directly.
+Which project a clip is in, its date, and whether two clips are the same are
+the user's calls, made in the app's Inbox. Never write `clip_project`,
+`capture_date` or duplicate answers yourself. You may say what you think in
+chat.
 
-## LAW 3 — Never move, rename, or modify media
+## LAW 3 — Never move, rename, delete or modify footage
 
-Archive files are content-addressed and referenced everywhere. Denoising,
-color, reframing: edit-time operations in Resolve, never on the originals.
+Distaph references files where they are. Denoising, colour and reframing are
+edit-time operations in Resolve, never on the originals.
 
-## Operations
+## Reading the library
 
-### sync (the day-to-day entry point)
-1. Run `distaph sync` (chains ingest → transcribe → caption → embed; writes
-   the review note; exports facts and commits the library). Drive unmounted = it fails loudly —
-   report that, don't work around it.
-2. Read the note it wrote. For each newly ingested clip, read its transcript
-   (`SELECT text FROM segment WHERE clip_id=? ORDER BY idx`) and summaries,
-   then classify against the taxonomy: the `vault/projects/**.md` files ARE
-   the taxonomy (flat; `related:` frontmatter is a proposal-bias hint, not a
-   hierarchy — prefer co-assigning related tags over scattering).
-3. Append proposals to the note's `## proposals` section, one strict line
-   each, echo included:
-   `- [ ] clip_a1b2c3d4e5f6 → music/originals — recording the charango bridge take`
-4. Tell the user the note is ready to skim in Obsidian. Do not tick boxes.
+- `distaph search "query" [--level segment|keyframe|visual_summary] [--project
+  slug ...] [--after ISO] [--before ISO] [--clip id ...] [--k N]` — filter
+  before rank: scope by project/date whenever the request implies one. A
+  project includes the projects inside it.
+- Read-only SQL on `db/archive.sqlite` for anything else: `clip` (one row per
+  piece of footage; `removed_at` set = a removed duplicate, ignore it),
+  `segment` (what's said, with `t_in`/`t_out`), `keyframe` (what's seen),
+  `project`, `clip_project`, `video`, `video_item`.
+- To quote what was said, resolve the ID: `SELECT text FROM segment WHERE id=?`.
 
-### apply review
-Run `distaph apply-review <note>` when the user says to. Report what applied,
-what failed and why, what carried forward. Unticked = not yet decided — never
-nag, never re-propose with different wording to force a decision.
+## Making a video (the main job)
 
-### search
-`distaph search "query" [--level segment|keyframe|visual_summary] [--project
-slug ...] [--after ISO] [--before ISO] [--clip id ...]`. Filter before rank:
-scope by project/date/clips whenever the request implies one. Results are
-IDs + echoes; to quote what was actually said, resolve the ID in the DB.
+When the app opens you beside a video, the prompt names the **video ID**. The
+app shows the video's moments as cards and refreshes them each time you run
+`distaph video`, so the user watches it fill in.
 
-### cut
-1. Gather candidates with `search` (segment level; keyframe level for B-roll).
-2. Select and order — this is editorial judgment. Consult
-   `vault/editorial-notes.md` and honor it. Standing rules: rhythm beats
+1. Understand the ask (e.g. "overview of my charango, part 1 of 2"). Read
+   `editorial-notes.md` in the library and honor it.
+2. Gather candidates with `search` (segment level for what's said; keyframe
+   level for what's shown). Scope by project when the ask names one.
+3. Select and order — this is the editorial judgment. Rhythm beats
    completeness; drop asides that break the through-line unless one is the
-   closing beat; breathing room is handled by build's default `--pad` (0.25s)
-   — don't compensate for it.
-3. Write the cut JSON to `cuts/<name>.json` (versioned; it's a judgment): `{"name": "...", "segments": [{"id": "seg_...",
-   "pip": true|false}, ...]}` — `pip` overlays the take-group sibling angle.
-4. `distaph validate --cut cuts/<name>.json` — must pass before building.
-5. `distaph build cuts/<name>.json --fcpxml cuts/<name>.fcpxml` (or `--txt` for
-   IntelliScript). Hand the user the file path for manual Resolve import.
-6. After the user reviews, disposition every piece of feedback: taste goes in
-   `vault/editorial-notes.md`; tooling problems become a drafted GitHub issue
-   for the Distaph repo (the user files it). Every time.
+   closing beat. Build's default padding (0.25s) gives breathing room — don't
+   compensate for it.
+4. Add moments in order as you decide them:
+   `distaph video add <video_id> seg_... [seg_...] [--note "why this beat"]`
+   or replace the whole list: `distaph video set <video_id> seg_... ...`.
+   `distaph video show <video_id>` shows what's there now.
+5. Say what's in it and why, what you left out, and what's missing — gaps as
+   prose ("nothing yet: a 20-second shot of the bridge being glued — record
+   this").
 
-### narrate
-Propose or extend `vault/narratives/<slug>.md`: ordered ID thread with echo
-comments (`1. seg_... <!-- verbatim echo -->`), your arc prose, and explicit
-gap entries for missing material:
-`- NEEDED: 30s project recap — draft: "Last summer I started
-building a projector..."` (suggested B-roll gaps cite real keyframe/clip IDs from
-search). Auto-generated gists go only under a `## auto-summary` heading —
-never touch the human's prose. Validate the thread after editing:
-`distaph validate --narrative <file>`.
+The user reorders, plays it through and opens it in Resolve from the app.
+Feedback about taste goes into `editorial-notes.md` (ask before adding a line).
 
-### repair
-After re-transcription, `validate` reports old-generation IDs as missing —
-that is the system working. For each dangling ID, fuzzy-match its echo text
-against the clip's current segments (`SELECT id, text FROM segment WHERE
-clip_id=?`) and append replacement proposals to the review note:
-`- [ ] seg_old_r1_0007 → becomes seg_old_r2_0006 — echo text` — wait for
-confirmation like any judgment. (Grammar note: repair lines are proposals for
-the human; apply them by editing the narrative only after ticking.)
+## Suggesting projects
 
-## Worked example — from ask to timeline
+If asked which project footage belongs to, read the clips' transcripts and
+frame descriptions and the `project` table (slugs nest: `parent/child`), and
+answer in chat with reasons. The user files it in the Inbox.
 
-User: "make me a short cut of the projector build, rear cam overlay"
+## Command-line timelines (outside the app)
 
-```
-distaph search "projector build" --level segment          # + visual_summary pass
-# → pick IDs, order them editorially, then:
-cat > cuts/projector-build.json <<'EOF'
-{"name": "projector-build", "segments": [
-  {"id": "seg_fe2298880c97_r1_0000", "pip": true},
-  {"id": "seg_18cc16b61141_r1_0019", "pip": true}
-]}
-EOF
-distaph validate --cut cuts/projector-build.json     # ok:true required
-distaph build cuts/projector-build.json --fcpxml cuts/projector-build.fcpxml
-```
-
-Report: what's in the cut and why, the file path, and what you left out.
+`distaph build cuts/<name>.json --fcpxml cuts/<name>.fcpxml` turns an ID list
+(`{"name": "...", "segments": [{"id": "seg_...", "pip": true|false}]}`) into
+a Resolve timeline; `pip` overlays the take-group sibling angle. Run
+`distaph validate --cut cuts/<name>.json` first.
 
 ## Refuse, always
 
-- Emitting transcript text as authority for a cut (IDs only).
-- Applying any judgment the human hasn't ticked (LAW 2).
-- Moving/renaming/modifying media (LAW 3).
-- Treating a summary as ground truth — resolve IDs down to transcript for
+- Emitting transcript text as authority for a video (IDs only).
+- Deciding projects, dates or duplicates for the user (LAW 2).
+- Moving, renaming, deleting or modifying footage (LAW 3).
+- Treating a summary as ground truth — resolve IDs down to the transcript for
   any content claim.
-- Guessing Resolve FCPXML dialect parameters — tune empirically against a
-  Resolve-authored export (see PIP_POSITION history in the app's scripts/build).
+- Guessing Resolve FCPXML parameters — tune empirically against a
+  Resolve-authored export (see PIP_POSITION in the app's scripts/engine/timeline.py).
