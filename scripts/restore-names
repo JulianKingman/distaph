@@ -11,7 +11,11 @@ fresh").
 Nothing changes without --apply: the default is a preview. Name clashes get
 " (2)", " (3)"… Empty two-letter folders are removed afterwards.
 
-Usage: scripts/restore-names --old-db PATH --archive DIR [--apply] [--json]
+Without --old-db and --archive, both come from the library: the newest
+db/before-app-*.sqlite that upgrade-library kept, and the source it named
+"Archive".
+
+Usage: scripts/restore-names [--old-db PATH] [--archive DIR] [--apply] [--json]
 """
 
 import argparse
@@ -20,6 +24,9 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import load_config, resolve_path, sources
 
 
 def plan(old_db: Path, archive: Path) -> dict:
@@ -46,12 +53,27 @@ def plan(old_db: Path, archive: Path) -> dict:
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--old-db", required=True)
-    ap.add_argument("--archive", required=True)
+    ap.add_argument("--old-db")
+    ap.add_argument("--archive")
+    ap.add_argument("--config")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args()
 
+    if not (args.old_db and args.archive):
+        cfg = load_config(args.config)
+        if not args.old_db:
+            db_dir = resolve_path(cfg, cfg["db"]["path"]).parent
+            kept = sorted(db_dir.glob("before-app-*.sqlite"))
+            if not kept:
+                sys.exit(f"error: no old catalog (db/before-app-*.sqlite) in {db_dir}; "
+                         "this library wasn't upgraded from the old layout")
+            args.old_db = str(kept[-1])
+        if not args.archive:
+            named = [s for s in sources(cfg) if s["name"] == "Archive"]
+            if not named:
+                sys.exit('error: no source named "Archive"; pass --archive DIR')
+            args.archive = named[0]["path"]
     archive = Path(args.archive)
     if not archive.is_dir():
         print(f"error: archive folder not found (is the drive connected?): {archive}",

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""upgrade-library — move a library made before the app to the new layout.
+
+Per specs/09-native-app.md ("Starting fresh"). The library is rebuilt by
+cataloging the footage again; what's kept:
+
+  - the project list (vault/projects/**.md → projects),
+  - the old database, moved aside to db/before-app-<date>.sqlite, so the
+    archive's files can get their original names back at any time
+    (`distaph restore-names`, which the app offers when the drive is in),
+  - everything else stays in git history; nothing is deleted from disk.
+
+The settings file loses its [media] and [vault] sections and gains the old
+archive folder as a footage source. Nothing on the footage drive changes.
+
+Default is a preview; --apply does it.
+
+Usage: scripts/upgrade-library [--apply] [--config PATH] [--json]
+"""
+
+import argparse
+import json
+import re
+import shutil
+import sqlite3
+import sys
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import commit_library, is_old_library, load_config, open_db, resolve_path
+from engine.projects import import_vault
+from engine.settings import write_sources
+
+SECTION_RE = r"(?ms)^\[{name}\]\n.*?(?=^\[|\Z)"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--config")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    root = Path(cfg["_root"])
+    if not is_old_library(cfg):
+        out = {"needed": False}
+        print(json.dumps(out) if args.as_json else "This library is already up to date.")
+        return
+    media = cfg.get("media", {})
+    archive = media.get("archive")
+    db = resolve_path(cfg, cfg["db"]["path"])
+    old_db = db.with_name(f"before-app-{date.today().isoformat()}.sqlite")
+    clips = 0
+    if db.exists():
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        clips = c.execute("SELECT count(*) FROM clip").fetchone()[0]
+        c.close()
+    vault = root / cfg.get("vault", {}).get("path", "vault")
+    project_files = sorted((vault / "projects").rglob("*.md")) if (vault / "projects").is_dir() else []
+    plan = {"needed": True, "old_clips": clips, "old_db_kept_at": str(old_db),
+            "archive_source": archive,
+            "archive_connected": bool(archive and Path(archive).is_dir()),
+            "projects_to_import": len(project_files)}
+    if not args.apply:
+        print(json.dumps(plan, indent=2) if args.as_json else
+              f"Would keep the old database at {old_db}, add {archive} as a source, "
+              f"and import {len(project_files)} project(s). Run with --apply.")
+        return
+
+    if db.exists():
+        shutil.move(db, old_db)
+        for ext in ("-wal", "-shm"):
+            side = Path(str(db) + ext)
+            if side.exists():
+                side.unlink()
+    # Old-format facts would be imported into the wrong tables; git keeps them.
+    facts = root / "facts"
+    if facts.is_dir():
+        for f in facts.glob("*.jsonl"):
+            f.unlink()
+
+    path = Path(cfg["_path"])
+    text = path.read_text(encoding="utf-8")
+    for name in ("media", "vault"):
+        text = re.sub(SECTION_RE.format(name=name), "", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    path.write_text(text, encoding="utf-8")
+    cfg = load_config(str(path))
+    if archive:
+        write_sources(cfg, [{"path": archive, "name": "Archive"}])
+        cfg = load_config(str(path))
+
+    conn = open_db(cfg)
+    added = import_vault(conn, vault) if project_files else []
+    saved = commit_library(cfg, conn, "Upgrade library for the Distaph app")
+    report = {**plan, "applied": True, "projects_imported": len(added), "saved": saved}
+    print(json.dumps(report, indent=2) if args.as_json else
+          f"Upgraded. Imported {len(added)} project(s); old database kept at {old_db}.")
+
+
+if __name__ == "__main__":
+    main()

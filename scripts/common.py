@@ -166,8 +166,31 @@ def move_to_trash(path: str) -> None:
 
 # ------------------------------------------------------------------ database
 
+class OldLibraryError(RuntimeError):
+    """The library predates the app (specs/09-native-app.md, "Starting fresh");
+    `distaph upgrade-library` moves it to the new layout."""
+
+
+def is_old_library(cfg: dict, db_override: str | None = None) -> bool:
+    if "media" in cfg:
+        return True
+    path = Path(db_override) if db_override else resolve_path(cfg, cfg["db"]["path"])
+    if not path.exists():
+        return False
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(clip)")}
+    finally:
+        c.close()
+    return bool(cols) and "fingerprint" not in cols
+
+
 def open_db(cfg: dict, db_override: str | None = None) -> sqlite3.Connection:
     path = Path(db_override) if db_override else resolve_path(cfg, cfg["db"]["path"])
+    if is_old_library(cfg, db_override):
+        raise OldLibraryError(
+            "This library was made by an older Distaph. Upgrade it first "
+            "(the app offers this, or run `distaph upgrade-library`).")
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, autocommit=True, timeout=30,
                            check_same_thread=False)

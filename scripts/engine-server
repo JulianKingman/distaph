@@ -30,7 +30,8 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import commit_library, load_config, open_db, resolve_path, sources
+from common import (OldLibraryError, commit_library, load_config, open_db,
+                    resolve_path, sources)
 from engine import inbox, jobs, library, projects, search, settings, videos
 
 SAVE_AFTER_IDLE_S = 4.0
@@ -297,7 +298,12 @@ def main():
     ap.add_argument("--config")
     ap.add_argument("--db")
     args = ap.parse_args()
-    Server(args.config, args.db).serve()
+    try:
+        server = Server(args.config, args.db)
+    except OldLibraryError as e:
+        print(json.dumps({"event": "needs_upgrade", "message": str(e)}), flush=True)
+        sys.exit(3)
+    server.serve()
 
 
 if __name__ == "__main__":
