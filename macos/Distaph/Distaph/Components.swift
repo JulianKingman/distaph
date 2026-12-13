@@ -1,0 +1,139 @@
+// Small pieces used across screens: thumbnails, the video player, the
+// project picker.
+
+import AVKit
+import SwiftUI
+
+/// A thumbnail from <library>/.distaph/thumbs, loaded off the main thread.
+struct Thumb: View {
+    let path: String?
+    var available = true
+    var width: CGFloat = 160
+
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.quaternary)
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: "film").foregroundStyle(.tertiary)
+            }
+            if !available {
+                Rectangle().fill(.black.opacity(0.45))
+                Image(systemName: "externaldrive.badge.xmark").foregroundStyle(.white)
+                    .help("Its drive isn't connected")
+            }
+        }
+        .frame(width: width, height: width * 9 / 16)
+        .clipShape(.rect(cornerRadius: 6))
+        .task(id: path) {
+            guard let path else { image = nil; return }
+            image = await Task.detached(priority: .utility) { NSImage(contentsOfFile: path) }.value
+        }
+    }
+}
+
+/// AVKit's player view. Seeks when `seek` changes.
+struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let v = AVPlayerView()
+        v.player = player
+        v.controlsStyle = .floating
+        v.showsFullScreenToggleButton = true
+        return v
+    }
+
+    func updateNSView(_ v: AVPlayerView, context: Context) {
+        if v.player !== player { v.player = player }
+    }
+}
+
+/// A player for one file that can jump to a time.
+@MainActor
+@Observable
+final class ClipPlayer {
+    let player = AVPlayer()
+    private(set) var path: String?
+    var currentTime: Double = 0
+    private var observer: Any?
+
+    init() {
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated { self?.currentTime = t.seconds }
+        }
+    }
+
+    func load(_ path: String?) {
+        guard path != self.path else { return }
+        self.path = path
+        player.replaceCurrentItem(with: path.map { AVPlayerItem(url: URL(fileURLWithPath: $0)) })
+    }
+
+    func play(from t: Double) {
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.play()
+    }
+}
+
+/// Choose projects (several allowed) or make a new one.
+struct ProjectPicker: View {
+    @Environment(AppModel.self) private var model
+    @Binding var chosen: Set<String>
+    @Binding var newTitles: [String]
+    @State private var filter = ""
+    @State private var newTitle = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Find a project", text: $filter).textFieldStyle(.roundedBorder)
+            List {
+                ForEach(model.projects.filter { filter.isEmpty || model.projectPath($0.slug).localizedCaseInsensitiveContains(filter) }) { p in
+                    Toggle(isOn: Binding(get: { chosen.contains(p.slug) },
+                                         set: { if $0 { chosen.insert(p.slug) } else { chosen.remove(p.slug) } })) {
+                        (Text(p.title)
+                         + Text(p.clipsIncludingChildren > 0 ? "  \(p.clipsIncludingChildren)" : "").foregroundStyle(.secondary))
+                            .padding(.leading, CGFloat(p.depth) * 14)
+                    }
+                }
+            }
+            .frame(minHeight: 220)
+            HStack {
+                TextField("New project (use / to put it inside another)", text: $newTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(addNew)
+                Button("Add", action: addNew).disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            ForEach(newTitles, id: \.self) { t in
+                HStack {
+                    Label("New: \(t)", systemImage: "folder.badge.plus")
+                    Button { newTitles.removeAll { $0 == t } } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain)
+                }.font(.callout)
+            }
+        }
+    }
+
+    private func addNew() {
+        let t = newTitle.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, !newTitles.contains(t) else { return }
+        newTitles.append(t)
+        newTitle = ""
+    }
+}
+
+/// "Kingman Studios/Mask Projections" → {"title": "Mask Projections", "parent": slug-of-Kingman-Studios}
+/// Only existing parents are matched by title; otherwise the whole text is the title.
+@MainActor
+func newProjectSpec(_ text: String, projects: [Project]) -> [String: Any] {
+    let parts = text.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+    if parts.count >= 2 {
+        let parentTitle = parts.dropLast().joined(separator: "/")
+        if let parent = projects.first(where: { $0.title.caseInsensitiveCompare(parentTitle) == .orderedSame || $0.slug == parentTitle }) {
+            return ["title": parts.last!, "parent": parent.slug]
+        }
+    }
+    return ["title": text]
+}

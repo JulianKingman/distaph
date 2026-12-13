@@ -1,0 +1,413 @@
+// What the engine sends back, as Swift types. Field names follow the engine's
+// JSON (snake_case converted to camelCase).
+
+import Foundation
+
+// MARK: Status
+
+struct AppStatus: Decodable {
+    let library: String
+    let stats: LibraryStats
+    let pending: Pending
+    let inbox: Int
+    let jobs: [JobMeta]
+}
+
+struct LibraryStats: Decodable {
+    let clips: Int
+    let untagged: Int
+    let undated: Int
+    let hours: Double
+    let sources: [Source]
+}
+
+struct Source: Decodable, Identifiable, Hashable {
+    let path: String
+    let name: String
+    let available: Bool
+    let onExternalDrive: Bool
+    var id: String { path }
+}
+
+struct Pending: Decodable {
+    let thumbnails: Int
+    let transcribe: Int
+    let caption: Int
+    let suggest: Int
+    let index: Int?
+    let newClips: Int
+
+    var total: Int { thumbnails + transcribe + caption + suggest + (index ?? 0) }
+}
+
+struct JobMeta: Decodable, Hashable {
+    let kind: String
+    let pid: Int
+    let log: String
+    let started: String
+}
+
+struct JobEvent: Decodable {
+    let event: String
+    let stage: String?
+    let stages: [String]?
+    let done: Int?
+    let total: Int?
+    let item: String?
+    let etaS: Int?
+    let ok: Bool?
+    let summary: String?
+    let problems: [String]?
+    let text: String?
+    let doneBytes: Int?
+    let totalBytes: Int?
+    let saved: String?
+}
+
+struct JobRead: Decodable {
+    let events: [JobEvent]
+    let offset: Int
+}
+
+// MARK: Library
+
+struct ClipPage: Decodable {
+    let total: Int
+    let offset: Int
+    let clips: [ClipSummary]
+}
+
+struct ClipSummary: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String?
+    let path: String
+    let captureDate: String?
+    let durationS: Double?
+    let width: Int?
+    let height: Int?
+    let thumb: String?
+    let available: Bool
+    let projects: [String]
+    let visualSummary: String?
+}
+
+struct ClipDetail: Decodable {
+    let id: String
+    let sourceName: String?
+    let path: String
+    let captureDate: String?
+    let captureDateSource: String?
+    let durationS: Double?
+    let fps: Double?
+    let codec: String?
+    let width: Int?
+    let height: Int?
+    let sizeBytes: Int
+    let visualSummary: String?
+    let thumb: String?
+    let playPath: String?
+    let files: [ClipFile]
+    let projects: [ProjectRef]
+    let segments: [Segment]
+    let keyframes: [Keyframe]
+    let proposals: [ClipProposal]
+    let takeSiblings: [String]?
+}
+
+struct ClipFile: Decodable, Hashable {
+    let path: String
+    let status: String
+    let sizeBytes: Int
+    let available: Bool
+    let source: String?
+}
+
+struct ProjectRef: Decodable, Hashable {
+    let slug: String
+    let title: String
+}
+
+struct Segment: Decodable, Identifiable, Hashable {
+    let id: String
+    let tIn: Double
+    let tOut: Double
+    let text: String
+}
+
+struct Keyframe: Decodable, Identifiable, Hashable {
+    let id: String
+    let t: Double
+    let caption: String
+}
+
+struct ClipProposal: Decodable, Hashable {
+    let project: String
+    let title: String
+    let isNew: Int
+    let reason: String
+}
+
+// MARK: Inbox
+
+struct InboxData: Decodable {
+    let shoots: [Shoot]
+    let undated: [UndatedItem]
+    let dupes: [DupeItem]
+    let copies: [CopiesItem]
+    let count: Int
+}
+
+struct ClipCard: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String?
+    let path: String
+    let durationS: Double?
+    let captureDate: String?
+    let thumb: String?
+    let available: Bool
+    let transcribed: Bool?
+}
+
+struct Shoot: Decodable, Identifiable {
+    let key: String
+    let folder: String
+    let folderLabel: String
+    let source: String?
+    let day: String?
+    let clips: [ClipCard]
+    let suggested: [Suggestion]
+    let waitingForSuggestion: Bool
+    var id: String { key }
+}
+
+struct Suggestion: Decodable, Hashable {
+    let project: String
+    let title: String
+    let isNew: Bool
+    let reason: String
+    let clips: Int
+}
+
+struct UndatedItem: Decodable, Identifiable {
+    let clip: ClipCard
+    let suggestions: [DateSuggestion]
+    var id: String { clip.id }
+}
+
+struct DateSuggestion: Decodable, Hashable {
+    let date: String
+    let why: String
+}
+
+struct CompareCard: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String?
+    let path: String
+    let durationS: Double?
+    let captureDate: String?
+    let thumb: String?
+    let available: Bool
+    let width: Int?
+    let height: Int?
+    let codec: String?
+    let fps: Double?
+    let sizeBytes: Int
+    let projects: [String]
+    let inVideos: [String]
+}
+
+struct DupeItem: Decodable, Identifiable {
+    let a: CompareCard
+    let b: CompareCard
+    let distance: Double
+    var id: String { a.id + "~" + b.id }
+}
+
+struct CopiesItem: Decodable, Identifiable {
+    let clip: CompareCard
+    let files: [CopyFile]
+    var id: String { clip.id }
+}
+
+struct CopyFile: Decodable, Hashable {
+    let path: String
+    let sizeBytes: Int
+    let available: Bool
+    let source: String?
+}
+
+struct AssignResult: Decodable {
+    let assigned: Int
+    let projects: [String]
+    let created: [String]
+}
+
+struct DupeResult: Decodable {
+    let kept: String
+    let removed: String
+    let trashed: [String]
+}
+
+struct CopiesResult: Decodable {
+    let kept: String
+    let trashed: [String]
+    let notIdentical: [String]
+}
+
+// MARK: Projects
+
+struct Project: Decodable, Identifiable, Hashable {
+    let slug: String
+    let title: String
+    let notes: String?
+    let parent: String?
+    let depth: Int
+    let clips: Int
+    let clipsIncludingChildren: Int
+    var id: String { slug }
+}
+
+struct CreatedProject: Decodable {
+    let slug: String
+    let title: String
+}
+
+// MARK: Videos
+
+struct VideoSummary: Decodable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let prompt: String?
+    let createdAt: String
+    let updatedAt: String
+    let moments: Int
+    let durationS: Double
+}
+
+struct Video: Decodable {
+    let id: String
+    let title: String
+    let prompt: String?
+    let items: [VideoItem]
+}
+
+struct VideoItem: Decodable, Identifiable, Hashable {
+    let idx: Int
+    let note: String?
+    let segmentId: String
+    let tIn: Double
+    let tOut: Double
+    let text: String
+    let clipId: String
+    let sourceName: String?
+    let captureDate: String?
+    let path: String
+    let visualSummary: String?
+    let thumb: String?
+    let available: Bool
+    let shot: String?
+    var id: String { "\(idx)-\(segmentId)" }
+}
+
+struct CreatedVideo: Decodable {
+    let id: String
+    let title: String
+}
+
+struct ExportResult: Decodable {
+    let fcpxml: String
+    let cut: String
+    let moments: Int
+    let offlineFiles: [String]
+}
+
+// MARK: Search
+
+struct SearchResults: Decodable {
+    let level: String
+    let query: String
+    let candidates: Int
+    let results: [SearchHit]
+}
+
+struct SearchHit: Decodable, Identifiable, Hashable {
+    let id: String
+    let clipId: String
+    let tIn: Double?
+    let tOut: Double?
+    let echo: String?
+    let captureDate: String?
+    let sourceName: String?
+    let score: Double
+}
+
+// MARK: Settings
+
+struct ModelInfo: Decodable, Identifiable, Hashable {
+    let role: String
+    let label: String
+    let about: String
+    let repo: String?
+    let installed: Bool
+    let partial: Bool
+    let sizeBytes: Int
+    var id: String { role }
+}
+
+struct ClaudeInfo: Decodable {
+    let installed: Bool
+    let signedIn: Bool
+    let path: String?
+    let method: String?
+    let problem: String?
+}
+
+struct DropPlan: Decodable {
+    let scan: [String]
+    let newSources: [String]
+    let job: JobMeta
+}
+
+// MARK: Formatting
+
+enum Fmt {
+    static func duration(_ s: Double?) -> String {
+        guard let s, s.isFinite else { return "" }
+        let total = Int(s.rounded())
+        let h = total / 3600, m = (total % 3600) / 60, sec = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+
+    static func timecode(_ s: Double) -> String {
+        let total = Int(s)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    static func bytes(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+    }
+
+    /// "2019-05-03T10:00:00+00:00" → "3 May 2019"
+    static func day(_ iso: String?) -> String {
+        guard let iso, iso.count >= 10 else { return "No date" }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        guard let d = f.date(from: String(iso.prefix(10))) else { return String(iso.prefix(10)) }
+        return d.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    static func eta(_ s: Int?) -> String {
+        guard let s, s > 0 else { return "" }
+        if s < 60 { return "under a minute left" }
+        if s < 3600 { return "about \(s / 60) min left" }
+        return String(format: "about %.1f h left", Double(s) / 3600)
+    }
+
+    static let stageNames: [String: String] = [
+        "scan": "Finding footage", "thumbnails": "Making thumbnails",
+        "transcribe": "Transcribing", "caption": "Describing frames",
+        "suggest": "Suggesting projects", "duplicates": "Looking for duplicates",
+        "index": "Indexing for search",
+    ]
+}

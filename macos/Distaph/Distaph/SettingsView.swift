@@ -1,0 +1,187 @@
+// Settings: footage sources, local models, Claude, and the library itself.
+
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var models: [ModelInfo] = []
+    @State private var claude: ClaudeInfo?
+    @State private var confirmRemove: Source?
+    @State private var renaming: Source?
+    @State private var newName = ""
+    @State private var restore: String?
+    @State private var restoring = false
+    @State private var restoreReady = false
+    @State private var confirmRestore = false
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(model.status?.stats.sources ?? []) { s in
+                    HStack {
+                        Image(systemName: s.available ? "externaldrive.fill" : "externaldrive.badge.xmark")
+                            .foregroundStyle(s.available ? Color.primary : Color.secondary)
+                        VStack(alignment: .leading) {
+                            Text(s.name)
+                            Text(s.path + (s.available ? "" : " — not connected")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Menu {
+                            Button("Rename…") { newName = s.name; renaming = s }
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.path)]) }
+                                .disabled(!s.available)
+                            Divider()
+                            Button("Stop Watching…", role: .destructive) { confirmRemove = s }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                    }
+                }
+                HStack {
+                    Button("Add a Folder or Drive…") { addSource() }
+                    Spacer()
+                    Button("Look for New Footage") { Task { await model.startScan() } }.disabled(model.isProcessing)
+                }
+            } header: {
+                Text("Footage sources")
+            } footer: {
+                Text("Distaph catalogs footage where it is and never copies or moves it. Clips on a drive that isn't connected stay in your library; they just won't play until it's back.")
+            }
+
+            Section {
+                ForEach(models) { m in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.label)
+                            Text(m.about).font(.caption).foregroundStyle(.secondary)
+                            if let repo = m.repo { Text(repo).font(.caption2.monospaced()).foregroundStyle(.tertiary) }
+                        }
+                        Spacer()
+                        modelState(m)
+                    }
+                }
+            } header: {
+                Text("Local models")
+            } footer: {
+                Text("These run on this Mac. Nothing leaves it.")
+            }
+
+            Section("Claude") {
+                if let c = claude {
+                    if c.installed && c.signedIn {
+                        Label("Claude Code is ready\(c.method.map { " (\($0))" } ?? "")", systemImage: "checkmark.circle")
+                    } else if c.installed {
+                        Label("Claude Code is installed but not signed in. Run `claude` in Terminal to sign in.", systemImage: "person.crop.circle.badge.exclamationmark")
+                    } else {
+                        Label("Claude Code isn't installed. It's optional: it helps build videos.", systemImage: "info.circle")
+                    }
+                    if let p = c.problem { Text(p).font(.caption.monospaced()) }
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            Section {
+                LabeledContent("Library", value: model.library.path)
+                HStack {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.library]) }
+                    Button("Use a Different Library…") { model.phase = .needsLibrary }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Original file names")
+                        Spacer()
+                        Button("Check…") { Task { await restoreNames(apply: false) } }.disabled(restoring)
+                    }
+                    Text("Footage archived by older versions of Distaph was renamed to codes. This gives those files their original names back, using the old catalog kept when the library was updated. The drive must be connected.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let restore {
+                        Text(restore).font(.caption.monospaced()).textSelection(.enabled).lineLimit(12)
+                    }
+                    if restoreReady {
+                        Button("Rename the Files…") { confirmRestore = true }.disabled(restoring)
+                    }
+                }
+            } header: {
+                Text("Library")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Settings")
+        .task(id: model.revision) { await load() }
+        .confirmationDialog("Stop watching \(confirmRemove?.name ?? "")?", isPresented: Binding(
+            get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }), presenting: confirmRemove) { s in
+            Button("Stop Watching", role: .destructive) {
+                Task { await model.perform("sources.remove", ["path": s.path], as: Nothing.self) }
+            }
+        } message: { _ in
+            Text("Distaph stops looking in this folder for new footage. Clips already in your library stay, and nothing on disk changes.")
+        }
+        .confirmationDialog("Give archived files their original names?", isPresented: $confirmRestore) {
+            Button("Rename") { Task { await restoreNames(apply: true) } }
+        } message: {
+            Text("Only file names change, as listed above. Distaph keeps track of each file through the rename.")
+        }
+        .alert("Rename source", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                if let s = renaming { Task { await model.perform("sources.rename", ["path": s.path, "name": newName], as: Nothing.self) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private func modelState(_ m: ModelInfo) -> some View {
+        let kind = m.repo.map { "download-" + $0.replacingOccurrences(of: "/", with: "--") }
+        if let kind, let job = model.jobs[kind], !job.finished {
+            VStack(alignment: .trailing) {
+                if let done = job.doneBytes, let total = job.totalBytes, total > 0 {
+                    ProgressView(value: Double(done), total: Double(total)).frame(width: 140)
+                    Text("\(Fmt.bytes(done)) of \(Fmt.bytes(total))").font(.caption).monospacedDigit()
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Stop") { Task { await model.stopJob(kind) } }.controlSize(.small)
+            }
+        } else if m.repo == nil {
+            Text("Not set").foregroundStyle(.secondary)
+        } else if m.installed {
+            Label(Fmt.bytes(m.sizeBytes), systemImage: "checkmark.circle").foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .trailing) {
+                if let kind, let job = model.jobs[kind], job.finished, !job.ok {
+                    Text(job.problems.first ?? "Download failed").font(.caption).foregroundStyle(.red)
+                }
+                Button(m.partial ? "Finish Download" : "Download") {
+                    if let repo = m.repo { Task { await model.startDownload(repo: repo) } }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        do {
+            models = try await model.engine.call("settings.models", as: [ModelInfo].self)
+            if claude == nil { claude = try await model.engine.call("settings.claude", as: ClaudeInfo.self) }
+        } catch { model.alert = error.localizedDescription }
+    }
+
+    private func addSource() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Watch This Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await model.addSource(url) }
+    }
+
+    private func restoreNames(apply: Bool) async {
+        restoring = true
+        defer { restoring = false }
+        let r = await runScript(model.script("restore-names"), apply ? ["--apply"] : [], env: model.env, cwd: model.library)
+        restore = (r.stdout + r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+        restoreReady = !apply && r.status == 0
+        if apply { await model.startScan() }
+    }
+}
