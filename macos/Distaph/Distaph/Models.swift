@@ -291,13 +291,16 @@ struct Video: Decodable {
     let items: [VideoItem]
 }
 
+/// One moment: something said (segmentId) or a stretch of picture (clipId +
+/// tIn/tOut, from a described frame or picked by hand).
 struct VideoItem: Decodable, Identifiable, Hashable {
     let idx: Int
     let note: String?
-    let segmentId: String
+    let kind: String          // "speech" | "picture"
+    let segmentId: String?
     let tIn: Double
     let tOut: Double
-    let text: String
+    let text: String?
     let clipId: String
     let sourceName: String?
     let captureDate: String?
@@ -306,7 +309,16 @@ struct VideoItem: Decodable, Identifiable, Hashable {
     let thumb: String?
     let available: Bool
     let shot: String?
-    var id: String { "\(idx)-\(segmentId)" }
+    var id: String { "\(idx)-\(segmentId ?? "\(clipId)@\(tIn)")" }
+    var isPicture: Bool { segmentId == nil }
+
+    /// How the engine takes it back (videos.normalize).
+    var asEngineItem: [String: Any] {
+        var d: [String: Any] = segmentId.map { ["segment_id": $0] }
+            ?? ["clip_id": clipId, "t_in": tIn, "t_out": tOut]
+        if let note { d["note"] = note }
+        return d
+    }
 }
 
 struct CreatedVideo: Decodable {

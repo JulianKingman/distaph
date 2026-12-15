@@ -166,7 +166,7 @@ class Server:
             self.changed("edited a video")
             return None
         if cmd == "videos.add_items":
-            n = videos.add_items(c, a["id"], a["segment_ids"], a.get("note"))
+            n = videos.add_items(c, a["id"], a["items"], a.get("note"))
             self.changed("added to a video")
             return n
         if cmd == "videos.shortlist":

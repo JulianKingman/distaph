@@ -49,7 +49,9 @@ def gather_refs(args) -> list[tuple[str, str | None]]:
         data = json.loads(raw)
         items = data["segments"] if isinstance(data, dict) else data
         for item in items:
-            if isinstance(item, dict):
+            if isinstance(item, dict) and "clip_id" in item:   # a stretch of picture
+                refs.append((f"{item['clip_id']}@{item['t_in']}-{item['t_out']}", None))
+            elif isinstance(item, dict):
                 refs.append((item["id"], item.get("echo")))
             else:
                 refs.append((item, None))
@@ -80,6 +82,16 @@ def main():
     refs = gather_refs(args)
     report = {"checked": len(refs), "missing": [], "bounds": [], "drift": []}
     for rid, echo in refs:
+        if "@" in rid:   # clip_...@IN-OUT: the clip must exist and be that long
+            clip_id, span = rid.split("@")
+            t_in, t_out = map(float, span.split("-"))
+            row = conn.execute("SELECT duration_s FROM clip WHERE id = ?", (clip_id,)).fetchone()
+            if row is None:
+                report["missing"].append(rid)
+            elif not 0 <= t_in < t_out <= (row["duration_s"] or t_out) + BOUNDS_SLACK_S:
+                report["bounds"].append({"id": rid, "t_in": t_in, "t_out": t_out,
+                                         "clip_duration_s": row["duration_s"]})
+            continue
         table = {"seg": "segment", "clip": "clip", "kf": "keyframe"}[rid.split("_")[0]]
         if table == "segment":
             row = conn.execute(

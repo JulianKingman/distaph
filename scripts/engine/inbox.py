@@ -143,7 +143,8 @@ def compare_fields(conn, cfg, clip_id: str) -> dict:
                  "in_videos": [r["title"] for r in conn.execute(
                      "SELECT DISTINCT v.title FROM video_item vi "
                      "JOIN video v ON v.id = vi.video_id "
-                     "JOIN segment s ON s.id = vi.segment_id WHERE s.clip_id = ?",
+                     "LEFT JOIN segment s ON s.id = vi.segment_id "
+                     "WHERE coalesce(s.clip_id, vi.clip_id) = ?",
                      (clip_id,))]})
     return card
 
@@ -261,7 +262,8 @@ def dupe_different(conn, a: str, b: str) -> None:
 def _videos_using(conn, clip_id: str) -> list[str]:
     return [r["title"] for r in conn.execute(
         "SELECT DISTINCT v.title FROM video_item vi JOIN video v ON v.id = vi.video_id "
-        "JOIN segment s ON s.id = vi.segment_id WHERE s.clip_id = ?", (clip_id,))]
+        "LEFT JOIN segment s ON s.id = vi.segment_id "
+                     "WHERE coalesce(s.clip_id, vi.clip_id) = ?", (clip_id,))]
 
 
 def dupe_same(conn, a: str, b: str, keep: str) -> dict:

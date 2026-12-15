@@ -107,7 +107,7 @@ struct VideoEditor: View {
                     List {
                         ForEach(video.items) { item in
                             MomentCard(item: item) {
-                                if item.available { preview = PreviewClip(path: item.path, title: item.text, start: item.tIn) }
+                                if item.available { preview = PreviewClip(path: item.path, title: item.text ?? item.shot ?? item.sourceName ?? "", start: item.tIn) }
                             } remove: {
                                 Task { await setItems(video.items.filter { $0.id != item.id }) }
                             }
@@ -121,7 +121,7 @@ struct VideoEditor: View {
                     .overlay {
                         if video.items.isEmpty {
                             ContentUnavailableView("No moments yet", systemImage: "rectangle.stack",
-                                                   description: Text("Write a prompt, then make a rough shortlist or ask Claude."))
+                                                   description: Text("Write a prompt, then make a rough shortlist or ask Claude. You can also add pictures or any stretch of a clip from the Library."))
                         }
                     }
                 } else {
@@ -155,12 +155,7 @@ struct VideoEditor: View {
     }
 
     private func setItems(_ items: [VideoItem]) async {
-        let list: [[String: Any]] = items.map { i in
-            var d: [String: Any] = ["segment_id": i.segmentId]
-            if let n = i.note { d["note"] = n }
-            return d
-        }
-        await model.perform("videos.set_items", ["id": videoID, "items": list], as: Nothing.self)
+        await model.perform("videos.set_items", ["id": videoID, "items": items.map(\.asEngineItem)], as: Nothing.self)
     }
 
     private func shortlist() async {
@@ -194,8 +189,14 @@ struct MomentCard: View {
                     .overlay { if item.available { Image(systemName: "play.circle.fill").font(.title).foregroundStyle(.white.opacity(0.85)) } }
             }.buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 4) {
-                Text("“\(item.text.trimmingCharacters(in: .whitespaces))”").lineLimit(4)
-                if let shot = item.shot ?? item.visualSummary { Text(shot).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                if let text = item.text {
+                    Text("“\(text.trimmingCharacters(in: .whitespaces))”").lineLimit(4)
+                    if let shot = item.shot ?? item.visualSummary { Text(shot).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                } else {
+                    // A picture moment: what's on screen is the content.
+                    Label(item.shot ?? item.visualSummary ?? "Picture only", systemImage: "photo")
+                        .lineLimit(4)
+                }
                 if let note = item.note, !note.isEmpty { Label(note, systemImage: "text.bubble").font(.caption).foregroundStyle(.tint) }
                 Text([Fmt.day(item.captureDate), item.sourceName, "\(Fmt.timecode(item.tIn))–\(Fmt.timecode(item.tOut))"]
                     .compactMap { $0 }.joined(separator: " · "))

@@ -137,3 +137,34 @@ func newProjectSpec(_ text: String, projects: [Project]) -> [String: Any] {
     }
     return ["title": text]
 }
+
+/// "Add to Video" for anything that can be a moment: a transcript line, a
+/// described frame, or a stretch of a clip. `items` are in the engine's form
+/// (videos.normalize): "seg_…", "kf_…", or ["clip_id", "t_in", "t_out"].
+struct AddToVideoMenu<Label: View>: View {
+    @Environment(AppModel.self) private var model
+    let items: () -> [Any]
+    @ViewBuilder let label: () -> Label
+    @State private var videos: [VideoSummary] = []
+
+    var body: some View {
+        Menu {
+            if videos.isEmpty {
+                Text("No videos yet — make one in Videos")
+            }
+            ForEach(videos) { v in
+                Button(v.title) { Task { await add(to: v) } }
+            }
+        } label: { label() }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .task(id: model.revision) {
+            videos = (try? await model.engine.call("videos.list", as: [VideoSummary].self)) ?? videos
+        }
+    }
+
+    private func add(to v: VideoSummary) async {
+        guard await model.perform("videos.add_items", ["id": v.id, "items": items()], as: Int.self) != nil else { return }
+        model.notice = "Added to “\(v.title)”."
+    }
+}

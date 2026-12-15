@@ -27,21 +27,22 @@ each can be reversed.
 
 ## Questions
 
-1. **Silent footage in videos** (open). A *moment* is one card in a video:
-   a stretch of one clip, from a start time to an end time. Today a moment is
-   always one transcript line, with its times taken from when the words were
-   spoken, so footage with no speech can't become a card. The proposal: a
-   moment can also be "this clip, 0:12 to 0:20", found through the frame
-   descriptions or picked by hand while watching. Waiting on your answer.
-2. **Search checks Hugging Face for updates when it loads** (open). That check
+1. **Search checks Hugging Face for updates when it loads** (later). That check
    only looks for newer files of the *same* model. It never finds new models:
    a better Whisper or Qwen is a different model, which someone has to choose.
    The proposal: run offline day to day (faster, works without internet, no
    surprise downloads mid-search), and add "Check for Updates" in Settings
    that does both checks: newer files of your models, and newer models Distaph
-   recommends. Until you say, the current behaviour stays.
+   recommends. You said maybe later; the current behaviour stays until then.
 
 ## Answered
+
+- **Silent footage in videos:** yes, built. A moment can be a stretch of
+  picture: the seconds around a described frame (added from a clip's "What's
+  in the picture" list, or by Claude, or by the local shortlist where nobody
+  is talking), or any stretch marked by hand while watching a clip
+  (Mark Start, Mark End, Add to Video). These cards show what's on screen
+  instead of a quote.
 
 - **Resolve:** do both. *Open in Resolve* now imports the timeline straight
   into the open project, opening Resolve first if needed. It needs Resolve's
@@ -91,7 +92,12 @@ each can be reversed.
   exports (`facts/`) are removed from the folder but stay in git history.
 - **`restore-names` finds its own inputs:** the newest kept catalog and the
   source the upgrade named "Archive".
-- **Video moments are transcript lines** (see question 1).
+- **Picture moments from a described frame** run from halfway to the frame
+  before to halfway to the frame after, at most 3 seconds each way and at
+  least 2 seconds in all. Frames are 30 seconds apart in one continuous
+  shot, so these are short cutaways; mark a longer stretch by hand.
+- **Transcript lines can also be added from a clip** (right-click a line ›
+  Add to Video).
 - **Claude's permissions in the app:** it may run `distaph` commands and read
   files in the library, nothing else. It can't edit files, run other
   commands, or touch footage.
@@ -111,3 +117,5 @@ each can be reversed.
   An unsigned app won't run on Apple Silicon.
 - **Deleting a project** only works when it's empty and has nothing inside it.
 - **Library sort options:** date filmed, recently added, name.
+- **A library that needs upgrading** makes the engine stop on purpose; the
+  app now shows the upgrade screen for that instead of "engine stopped".

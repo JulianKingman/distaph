@@ -120,6 +120,14 @@ The review screen, done properly. Each item is a card:
   their IDs. The video appears as **cards**, one per moment, each showing its
   description, its transcript, or both. Drag to reorder, play the whole thing
   straight through, and **Open in Resolve**.
+- **Moment:** one card. Either something said (a transcript line, with its
+  times) or a stretch of picture, so footage nobody talks over can be used.
+  A picture moment comes from a described frame (the few seconds around it:
+  halfway to the frames either side, at most 3 seconds each way, at least 2
+  seconds long), or from any stretch marked by hand while watching a clip in
+  the Library (Mark Start, Mark End, Add to Video). It's stored as the clip's
+  ID and its start and end, checked against the clip's length. The local
+  shortlist includes described frames where nobody is talking.
 - **Story** (version 2): something you're telling over time. An ordered list
   of **beats**; each beat is a line of text and the moments that cover it, or
   a note saying "nothing yet: record this". A story can pull from any project

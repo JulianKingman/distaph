@@ -122,10 +122,17 @@ CREATE TABLE IF NOT EXISTS video (
     updated_at    TEXT NOT NULL
 );
 
+-- A moment is either something said (segment_id) or a stretch of picture
+-- (clip_id + t_in/t_out: around a described frame, or picked by hand).
 CREATE TABLE IF NOT EXISTS video_item (
     video_id      TEXT NOT NULL REFERENCES video(id) ON DELETE CASCADE,
     idx           INTEGER NOT NULL,
-    segment_id    TEXT NOT NULL REFERENCES segment(id),
+    segment_id    TEXT REFERENCES segment(id),
+    clip_id       TEXT REFERENCES clip(id),
+    t_in          REAL,
+    t_out         REAL,
     note          TEXT,
-    PRIMARY KEY (video_id, idx)
+    PRIMARY KEY (video_id, idx),
+    CHECK ((segment_id IS NOT NULL AND clip_id IS NULL)
+        OR (segment_id IS NULL AND clip_id IS NOT NULL AND t_out > t_in))
 );

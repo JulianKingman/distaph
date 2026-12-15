@@ -2,15 +2,20 @@
 """video — read and edit a video's moments from the command line.
 
 This is how Claude fills a video while you watch (specs/09-native-app.md,
-"Claude inside Distaph"): it searches, then adds real segment IDs here. Every
-ID is checked; anything that isn't a real moment is refused.
+"Claude inside Distaph"): it searches, then adds real moments here. Every
+moment is checked; anything that isn't real is refused.
+
+A moment is one of:
+  seg_...                 something said (a transcript segment)
+  kf_...                  the picture around a described frame (a few seconds)
+  clip_...@IN-OUT         a stretch of a clip, in seconds (clip_ab12@12.5-20)
 
 Usage:
   scripts/video list
   scripts/video show VIDEO_ID
   scripts/video create "Title" [--prompt TEXT]
-  scripts/video add VIDEO_ID SEG_ID [SEG_ID ...] [--note TEXT]
-  scripts/video set VIDEO_ID SEG_ID [SEG_ID ...]      (replace all, in order)
+  scripts/video add VIDEO_ID MOMENT [MOMENT ...] [--note TEXT]
+  scripts/video set VIDEO_ID MOMENT [MOMENT ...]      (replace all, in order)
   scripts/video clear VIDEO_ID
 Common options: [--config PATH] [--db PATH] [--json]
 """
@@ -53,8 +58,12 @@ def main():
             if args.action == "show":
                 v = videos.get(conn, cfg, vid)
                 out = {"id": v["id"], "title": v["title"], "prompt": v["prompt"],
-                       "moments": [{"n": i["idx"], "segment_id": i["segment_id"],
-                                    "clip": i["source_name"], "said": i["text"],
+                       "moments": [{"n": i["idx"],
+                                    "moment": i["segment_id"] or
+                                    f"{i['clip_id']}@{i['t_in']:g}-{i['t_out']:g}",
+                                    "clip": i["source_name"],
+                                    **({"said": i["text"]} if i["segment_id"] else
+                                       {"shows": i["shot"]}),
                                     "note": i["note"]} for i in v["items"]]}
             elif args.action == "add":
                 out = {"moments": videos.add_items(conn, vid, ids, args.note)}

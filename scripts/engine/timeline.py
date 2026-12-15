@@ -50,6 +50,20 @@ def resolve(conn, entries: list[dict]) -> list[dict]:
     rows = []
     missing = []
     for entry in entries:
+        if "clip_id" in entry:   # a stretch of picture (videos.normalize checked it)
+            c = conn.execute(
+                "SELECT id AS clip_id, path, fps, width, height, source_name, duration_s, "
+                "take_group FROM clip WHERE id = ?", (entry["clip_id"],)).fetchone()
+            if c is None:
+                missing.append(entry["clip_id"])
+                continue
+            s = dict(c)
+            s.update(id=f"{c['clip_id']}@{entry['t_in']}-{entry['t_out']}", text="",
+                     t_in=float(entry["t_in"]), t_out=float(entry["t_out"]), pip_clip=None)
+            if s["duration_s"]:
+                s["t_out"] = min(s["t_out"], s["duration_s"])
+            rows.append(s)
+            continue
         row = conn.execute(
             "SELECT s.id, s.t_in, s.t_out, s.text, c.id AS clip_id, c.path, "
             "c.fps, c.width, c.height, c.source_name, c.duration_s, "

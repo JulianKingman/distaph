@@ -64,7 +64,7 @@ def test_videos_only_hold_real_moments_and_export_a_timeline(lib):
     run_script("transcribe", env)
     segs = [r["id"] for r in rows(env, "SELECT id FROM segment ORDER BY idx")]
     v = videos.create(conn, "Charango overview, Part 1", "overview of my charango")
-    with pytest.raises(videos.VideoError, match="not real moments"):
+    with pytest.raises(videos.VideoError, match="not a real moment"):
         videos.set_items(conn, v["id"], [segs[0], "seg_made_up_r1_0000"])
     videos.set_items(conn, v["id"], [segs[1], segs[0]])
     got = videos.get(conn, cfg, v["id"])
@@ -73,6 +73,65 @@ def test_videos_only_hold_real_moments_and_export_a_timeline(lib):
     root = ET.fromstring(open(out["fcpxml"]).read())
     assert [c.get("name") for c in root.findall(".//asset-clip")] == [segs[1], segs[0]]
     assert out["fcpxml"].endswith("cuts/charango-overview-part-1.fcpxml")
+
+
+def test_picture_moments_from_frames_and_by_hand(lib):
+    """Silent footage can be in a video: the seconds around a described frame,
+    or a stretch picked by hand. Both are checked against the clip."""
+    env, cfg, conn = lib
+    make_clip(env.footage / "a.mov", duration=12, freq=440)
+    run_script("scan", env)
+    cid = rows(env, "SELECT id FROM clip")[0]["id"]
+    for n, t in enumerate([1.0, 5.0, 6.0]):
+        conn.execute("INSERT INTO keyframe (id, clip_id, t, caption, model) VALUES (?,?,?,?,?)",
+                     (f"kf_{cid}_{n:04d}", cid, t, f"frame {n}", "test"))
+    v = videos.create(conn, "Bridge", None)["id"]
+    videos.set_items(conn, v, [f"kf_{cid}_0001", {"clip_id": cid, "t_in": 8, "t_out": 11.5,
+                                                   "note": "the glue-up"}])
+    videos.add_items(conn, v, [f"{cid}@0.5-2"])
+    got = videos.get(conn, cfg, v)["items"]
+    # Halfway to the frames either side (3.0 and 5.5), widened to 2s.
+    assert [(i["kind"], i["t_in"], i["t_out"]) for i in got] == [
+        ("picture", 3.0, 5.5), ("picture", 8.0, 11.5), ("picture", 0.5, 2.0)]
+    assert got[0]["shot"] == "frame 1" and got[1]["note"] == "the glue-up"
+    assert videos.list_all(conn)[0]["duration_s"] == pytest.approx(2.5 + 3.5 + 1.5)
+    with pytest.raises(videos.VideoError, match="only 12.0s long"):
+        videos.add_items(conn, v, [f"{cid}@10-30"])
+    with pytest.raises(videos.VideoError, match="not a clip"):
+        videos.add_items(conn, v, ["clip_00000000@1-2"])
+    with pytest.raises(videos.VideoError, match="not a real moment"):
+        videos.add_items(conn, v, ["kf_made_up_0000"])
+    out = videos.export(conn, cfg, v)
+    root = ET.fromstring(open(out["fcpxml"]).read())
+    assert [c.get("name") for c in root.findall(".//asset-clip")] == [
+        f"{cid}@3.0-5.5", f"{cid}@8.0-11.5", f"{cid}@0.5-2.0"]
+    assert run_script("validate", env, "--cut", out["cut"])["ok"]
+    shown = run_script("video", env, "show", v)["moments"][0]
+    assert shown["moment"] == f"{cid}@3-5.5" and shown["shows"] == "frame 1"
+
+
+def test_old_video_items_get_the_new_shape(env):
+    import sqlite3
+    open_db(load_config(str(env.cfg)), str(env.db)).close()
+    conn = sqlite3.connect(env.db)
+    conn.executescript("""
+        INSERT INTO clip (id, fingerprint, size_bytes, path, ingested_at)
+            VALUES ('clip_a', 'fp', 1, '/x.mov', 'x');
+        INSERT INTO segment (id, clip_id, gen, idx, t_in, t_out, text)
+            VALUES ('seg_a_r1_0000', 'clip_a', 1, 0, 0, 1, 'hi');
+        INSERT INTO video VALUES ('vid_1', 'Old', NULL, 'x', 'x');
+        DROP TABLE video_item;
+        CREATE TABLE video_item (video_id TEXT NOT NULL, idx INTEGER NOT NULL,
+                                 segment_id TEXT NOT NULL, note TEXT,
+                                 PRIMARY KEY (video_id, idx));
+        INSERT INTO video_item VALUES ('vid_1', 0, 'seg_a_r1_0000', 'kept');""")
+    conn.commit()
+    conn.close()
+    conn = open_db(load_config(str(env.cfg)), str(env.db))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(video_item)")]
+    assert {"clip_id", "t_in", "t_out"} <= set(cols)
+    assert dict(conn.execute("SELECT segment_id, note FROM video_item").fetchone()) == {
+        "segment_id": "seg_a_r1_0000", "note": "kept"}
 
 
 def test_sources_are_edited_keeping_comments(lib, tmp_path):

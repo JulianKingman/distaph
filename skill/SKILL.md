@@ -68,9 +68,18 @@ app shows the video's moments as cards and refreshes them each time you run
    closing beat. Build's default padding (0.25s) gives breathing room — don't
    compensate for it.
 4. Add moments in order as you decide them:
-   `distaph video add <video_id> seg_... [seg_...] [--note "why this beat"]`
-   or replace the whole list: `distaph video set <video_id> seg_... ...`.
-   `distaph video show <video_id>` shows what's there now.
+   `distaph video add <video_id> MOMENT [MOMENT ...] [--note "why this beat"]`
+   or replace the whole list: `distaph video set <video_id> MOMENT ...`.
+   `distaph video show <video_id>` shows what's there now. A moment is:
+   - `seg_...` — something said (a transcript line).
+   - `kf_...` — picture only: the few seconds around a described frame
+     (from a keyframe search). Use these for footage nobody talks over —
+     the bridge being glued, a wide shot, a cutaway between lines.
+   - `clip_...@IN-OUT` — any stretch of a clip in seconds
+     (`clip_ab12@12.5-20`), when you know exactly which part you want; the
+     clip's keyframes (`SELECT t, caption FROM keyframe WHERE clip_id=?`)
+     tell you what's on screen when.
+   Every moment is checked; times outside the clip are refused.
 5. Say what's in it and why, what you left out, and what's missing — gaps as
    prose ("nothing yet: a 20-second shot of the bridge being glued — record
    this").

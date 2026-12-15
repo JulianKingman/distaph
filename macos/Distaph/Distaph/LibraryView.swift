@@ -176,12 +176,15 @@ struct ClipDetailView: View {
     @State private var editingProjects = false
     @State private var chosen: Set<String> = []
     @State private var newTitles: [String] = []
+    @State private var markIn: Double?
+    @State private var markOut: Double?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let clip {
                 if clip.playPath != nil {
                     PlayerView(player: player.player).aspectRatio(16 / 9, contentMode: .fit)
+                    markBar(clip)
                 } else {
                     Thumb(path: clip.thumb, available: false, width: 460)
                         .overlay(alignment: .bottom) {
@@ -204,6 +207,9 @@ struct ClipDetailView: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
+                                    .contextMenu {
+                                        AddToVideoMenu(items: { [s.id] }) { Text("Add to Video") }
+                                    }
                                     .id(s.id)
                                     .listRowBackground(playing ? Color.accentColor.opacity(0.12) : nil)
                                 }
@@ -212,12 +218,20 @@ struct ClipDetailView: View {
                         if !clip.keyframes.isEmpty {
                             Section("What's in the picture") {
                                 ForEach(clip.keyframes) { k in
-                                    Button { player.play(from: k.t) } label: {
-                                        HStack(alignment: .firstTextBaseline) {
-                                            Text(Fmt.timecode(k.t)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                            Text(k.caption)
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Button { player.play(from: k.t) } label: {
+                                            HStack(alignment: .firstTextBaseline) {
+                                                Text(Fmt.timecode(k.t)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                                Text(k.caption)
+                                            }
+                                        }.buttonStyle(.plain)
+                                        Spacer()
+                                        AddToVideoMenu(items: { [k.id] }) {
+                                            Image(systemName: "plus.rectangle.on.rectangle")
                                         }
-                                    }.buttonStyle(.plain)
+                                        .buttonStyle(.borderless)
+                                        .help("Add the few seconds around this picture to a video")
+                                    }
                                 }
                             }
                         }
@@ -250,6 +264,31 @@ struct ClipDetailView: View {
                 }
             }.padding().frame(width: 480, height: 480)
         }
+    }
+
+    /// Pick any stretch while watching: mark where it starts and ends, then
+    /// add it to a video (for footage with no talking, or a cutaway).
+    @ViewBuilder
+    private func markBar(_ c: ClipDetail) -> some View {
+        HStack(spacing: 8) {
+            Button("Mark Start") { markIn = player.currentTime; if let o = markOut, o <= player.currentTime { markOut = nil } }
+            Button("Mark End") { markOut = player.currentTime; if let i = markIn, i >= player.currentTime { markIn = nil } }
+            if let i = markIn {
+                Button { player.play(from: i) } label: {
+                    Text("\(Fmt.timecode(i))–\(markOut.map(Fmt.timecode) ?? "…")").monospacedDigit()
+                }.buttonStyle(.link).help("Play from the start mark")
+            } else {
+                Text("Mark a stretch to use it in a video").foregroundStyle(.secondary)
+            }
+            Spacer()
+            AddToVideoMenu(items: {
+                [["clip_id": c.id, "t_in": markIn ?? 0, "t_out": markOut ?? 0] as [String: Any]]
+            }) { Text("Add to Video") }
+            .disabled(markIn == nil || markOut == nil)
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
     @ViewBuilder

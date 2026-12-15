@@ -198,8 +198,22 @@ def open_db(cfg: dict, db_override: str | None = None) -> sqlite3.Connection:
     # WAL lets the app's engine read while a processing job writes.
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
+    _add_picture_moments(conn)
     conn.executescript(SCHEMA_PATH.read_text())
     return conn
+
+
+def _add_picture_moments(conn):
+    """Libraries made before picture moments have video_item without clip_id
+    (and segment_id required): rebuild that table in the new shape."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(video_item)")]
+    if not cols or "clip_id" in cols:
+        return
+    conn.execute("ALTER TABLE video_item RENAME TO video_item_before_pictures")
+    conn.executescript(SCHEMA_PATH.read_text())
+    conn.execute("INSERT INTO video_item (video_id, idx, segment_id, note) "
+                 "SELECT video_id, idx, segment_id, note FROM video_item_before_pictures")
+    conn.execute("DROP TABLE video_item_before_pictures")
 
 
 @contextmanager
