@@ -22,6 +22,7 @@ final class Engine {
     private var buffer = Data()
     private var startContinuation: CheckedContinuation<EngineStart, Error>?
     private var stderrTail: [String] = []
+    private var upgradeNeeded = false
 
     /// Called when the engine stops on its own (a crash): the message says why.
     var onStopped: ((String) -> Void)?
@@ -126,6 +127,8 @@ final class Engine {
             case "ready":
                 startContinuation?.resume(returning: .ready)
             case "needs_upgrade":
+                // The engine exits right after saying this; that exit is expected.
+                upgradeNeeded = true
                 startContinuation?.resume(returning: .needsUpgrade(obj["message"] as? String ?? ""))
             default:
                 break
@@ -148,6 +151,17 @@ final class Engine {
     }
 
     private func terminated(_ proc: Process) {
+        // Exit 3 = "this library needs upgrading" (scripts/engine-server). Its
+        // message may not have been read yet when the exit is noticed.
+        if upgradeNeeded || proc.terminationStatus == 3 {
+            if let start = startContinuation {
+                startContinuation = nil
+                start.resume(returning: .needsUpgrade("This library was made by an older Distaph. Upgrade it first."))
+            }
+            upgradeNeeded = false
+            if process === proc { process = nil; input = nil }
+            return
+        }
         let why = stderrTail.suffix(4).joined(separator: "\n")
         let message = why.isEmpty ? "Distaph's engine stopped (exit \(proc.terminationStatus))." : why
         if let start = startContinuation {
