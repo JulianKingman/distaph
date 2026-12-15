@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -97,7 +98,11 @@ def run_stage(stage: str, passthrough: list[str]) -> dict:
     child = os.environ.get("DISTAPH_CHILD_PYTHON")
     cmd = ([child] if child else []) + [str(SCRIPTS_DIR / STAGES[stage]), "--json",
                                         "--progress"] + passthrough
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # The stage's report goes to a file, not a pipe: a big report (hundreds of
+    # files) would fill the pipe while we're still reading progress, and both
+    # sides would wait for each other forever.
+    report_file = tempfile.TemporaryFile("w+")
+    proc = subprocess.Popen(cmd, stdout=report_file, stderr=subprocess.PIPE, text=True)
     started, tail = time.time(), []
     first_done_at = None
     for line in proc.stderr:
@@ -116,8 +121,10 @@ def run_stage(stage: str, passthrough: list[str]) -> dict:
             eta = round((time.time() - started) / done * (total - done))
         emit(event="progress", stage=stage, done=done, total=total,
              item=p.get("item"), eta_s=eta)
-    out = proc.stdout.read()
     proc.wait()
+    report_file.seek(0)
+    out = report_file.read()
+    report_file.close()
     try:
         report = json.loads(out[out.index("{"):])
     except ValueError:
