@@ -106,8 +106,8 @@ struct VideoEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                     List {
                         ForEach(video.items) { item in
-                            MomentCard(item: item) {
-                                if item.available { preview = PreviewClip(path: item.path, title: item.text ?? item.shot ?? item.sourceName ?? "", start: item.tIn) }
+                            MomentCard(item: item) { from in
+                                if item.available { preview = PreviewClip(path: item.path, title: item.text ?? item.shot ?? item.sourceName ?? "", start: from) }
                             } remove: {
                                 Task { await setItems(video.items.filter { $0.id != item.id }) }
                             }
@@ -179,13 +179,17 @@ struct VideoEditor: View {
 struct MomentCard: View {
     @Environment(AppModel.self) private var model
     let item: VideoItem
-    let play: () -> Void
+    /// Play the clip from this time (the hovered point, else the moment's start).
+    let play: (Double) -> Void
     let remove: () -> Void
+    @State private var hoverTime: Double?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Button(action: play) {
-                Thumb(path: item.thumb, available: item.available, width: 128)
+            Button { play(hoverTime ?? item.tIn) } label: {
+                // Scrubs only this moment's stretch of the clip.
+                Thumb(path: item.thumb, available: item.available, width: 128,
+                      scrub: Scrub(duration: item.clipDurationS ?? 0, from: item.tIn, to: item.tOut)) { hoverTime = $0 }
                     .overlay { if item.available { Image(systemName: "play.circle.fill").font(.title).foregroundStyle(.white.opacity(0.85)) } }
             }.buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 4) {

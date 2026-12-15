@@ -17,6 +17,8 @@ struct LibraryView: View {
     @State private var searchProblem: String?
     @State private var selected: String?
     @State private var startAt: Double = 0
+    /// The clip and time under the mouse: a click opens the clip there.
+    @State private var hovered: (id: String, t: Double)?
 
     private var filterKey: String { "\(model.revision)|\(project ?? "")|\(untagged)|\(undated)|\(source ?? "")|\(sort)" }
 
@@ -34,7 +36,7 @@ struct LibraryView: View {
             .frame(minWidth: 420)
             if let selected {
                 ClipDetailView(clipID: selected, startAt: startAt) { self.selected = nil }
-                    .id(selected)
+                    .id("\(selected)@\(startAt)")  // a new start point reopens it there
                     .frame(minWidth: 380, idealWidth: 460)
             }
         }
@@ -78,9 +80,12 @@ struct LibraryView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 14) {
                 ForEach(page?.clips ?? []) { c in
-                    Button { startAt = 0; selected = c.id } label: {
+                    Button { startAt = hovered?.id == c.id ? hovered!.t : 0; selected = c.id } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Thumb(path: c.thumb, available: c.available, width: 170)
+                            Thumb(path: c.thumb, available: c.available, width: 170,
+                                  scrub: Scrub(duration: c.durationS ?? 0)) { t in
+                                hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
+                            }
                                 .overlay(alignment: .bottomTrailing) {
                                     Text(Fmt.duration(c.durationS)).font(.caption2.monospacedDigit())
                                         .padding(.horizontal, 4).background(.black.opacity(0.6), in: .rect(cornerRadius: 3))

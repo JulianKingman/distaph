@@ -108,6 +108,16 @@ The review screen, done properly. Each item is a card:
 ### 4. Library (seeing your footage)
 
 - A thumbnail grid, filtered by project, date range, untagged or undated.
+- **Hover to scrub.** Moving the mouse across any clip thumbnail (Library,
+  Inbox, a video's cards) shows frames from across the clip: left edge is the
+  start, right edge the end. A video's card scrubs only its own stretch.
+  Clicking plays from the point under the mouse. The frames come from a
+  strip made with the thumbnails (20 frames of 256×144 side by side, about
+  50 KB per clip, in `.distaph/thumbs/<clip>.strip.jpg`, not versioned).
+  It's loaded only on hover, so scrubbing never decodes video and works with
+  the drive unplugged. Making a strip decodes only stored whole frames
+  (keyframes) near each point: about 2–3 seconds of processor time for a
+  4K HEVC clip.
 - A clip page: player plus transcript. Clicking a line jumps the video there.
 - Search across everything. Each result plays from the moment that matched.
 

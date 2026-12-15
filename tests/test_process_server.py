@@ -18,7 +18,14 @@ def test_process_runs_every_stage_and_reports_progress(env):
                       "duplicates", "index"]
     assert events[-1]["ok"] is True, events
     assert any(e["event"] == "progress" and e["stage"] == "transcribe" for e in events)
-    assert (env.library / ".distaph" / "thumbs").glob("*.jpg")
+    cid = rows(env, "SELECT id FROM clip")[0]["id"]
+    thumbs = env.library / ".distaph" / "thumbs"
+    assert (thumbs / f"{cid}.jpg").exists()
+    # The hover-scrub strip: 20 frames of 256x144 side by side.
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
+                            "-of", "csv=p=0", str(thumbs / f"{cid}.strip.jpg")],
+                           capture_output=True, text=True, check=True)
+    assert probe.stdout.strip() == "5120,144"
     # no projects yet: the stub suggests a new one
     p = rows(env, "SELECT * FROM proposal")
     assert p and p[0]["is_new"] == 1 and p[0]["title"] == "Stub Project"

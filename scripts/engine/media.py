@@ -92,6 +92,62 @@ def make_thumbnail(path: Path, t: float, dest: Path, width: int = 480) -> None:
     tmp.replace(dest)
 
 
+# Hover-scrub strips: STRIP_FRAMES small frames from across the clip, side by
+# side in one JPEG. The app shows one at a time as the mouse moves over a
+# card, so scrubbing never decodes video or touches the footage drive.
+STRIP_FRAMES = 20
+STRIP_W, STRIP_H = 256, 144
+
+
+def strip_times(duration_s: float | None, n: int = STRIP_FRAMES) -> list[float]:
+    """The middle of each of n equal slices of the clip."""
+    d = duration_s or 0.0
+    return [round(d * (i + 0.5) / n, 3) for i in range(n)]
+
+
+def make_strip(path: Path, duration_s: float | None, dest: Path) -> None:
+    """One short ffmpeg run per frame, then one to lay them side by side.
+
+    Each run seeks to the stored whole frame (keyframe) at or before its time
+    and decodes only keyframes (-skip_frame nokey), so it never decodes the
+    in-between frames that depend on them: about a tenth of a second of
+    processor time per frame, even for 4K HEVC, against ~0.9s when decoding
+    forward to the exact time. (One ffmpeg run with
+    every frame as an input was ~10x the processor time: it keeps decoding
+    every input until the whole picture is done.) Each frame is cropped to
+    fill 16:9, like the thumbnails."""
+    import tempfile
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".tmp.jpg")
+    times = strip_times(duration_s)
+    cell = (f"scale={STRIP_W}:{STRIP_H}:force_original_aspect_ratio=increase:out_range=full,"
+            f"crop={STRIP_W}:{STRIP_H},setsar=1,format=yuvj420p")
+    with tempfile.TemporaryDirectory(prefix="distaph-strip-") as work:
+        for i, t in enumerate(times):
+            frame = Path(f"{work}/f{i:02d}.jpg")
+            # Keyframes only first; a clip whose only keyframe lies before t
+            # (rare: some cameras store one per clip) gives no frame that way,
+            # so that frame is decoded the ordinary way instead.
+            for fast in (True, False):
+                out = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-threads", "1"]
+                    + (["-skip_frame", "nokey", "-noaccurate_seek"] if fast else [])
+                    + ["-ss", str(t), "-i", str(path), "-frames:v", "1", "-vf", cell,
+                       "-q:v", "2", str(frame)],
+                    capture_output=True, text=True)
+                if out.returncode != 0 or frame.exists():
+                    break
+            if out.returncode != 0 or not frame.exists():
+                raise RuntimeError(f"scrub strip failed at t={t}: {out.stderr.strip()[-300:]}")
+        out = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", f"{work}/f%02d.jpg",
+             "-vf", f"tile={len(times)}x1", "-frames:v", "1", "-q:v", "6", str(tmp)],
+            capture_output=True, text=True)
+    if out.returncode != 0 or not tmp.exists():
+        raise RuntimeError(f"scrub strip failed: {out.stderr.strip()[-300:]}")
+    tmp.replace(dest)
+
+
 SIGNATURE_POINTS = (0.1, 0.3, 0.5, 0.7, 0.9)
 
 

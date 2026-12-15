@@ -116,6 +116,7 @@ struct ShootCard: View {
     @State private var chosen: Set<String> = []
     @State private var newTitles: [String] = []
     @State private var working = false
+    @State private var hovered: (id: String, t: Double)?
 
     var body: some View {
         Card {
@@ -136,9 +137,12 @@ struct ShootCard: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(shoot.clips) { c in
-                        Button { if c.available { preview = PreviewClip(path: c.path, title: c.name ?? c.path) } } label: {
+                        Button { if c.available { preview = PreviewClip(path: c.path, title: c.name ?? c.path, start: hovered?.id == c.id ? hovered!.t : 0) } } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Thumb(path: c.thumb, available: c.available, width: 150)
+                                Thumb(path: c.thumb, available: c.available, width: 150,
+                                      scrub: Scrub(duration: c.durationS ?? 0)) { t in
+                                    hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
+                                }
                                 Text(c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
                                 Text(Fmt.duration(c.durationS)).font(.caption2).foregroundStyle(.secondary)
                             }
@@ -242,12 +246,14 @@ struct UndatedCard: View {
     let item: UndatedItem
     @Binding var preview: PreviewClip?
     @State private var date = Date()
+    @State private var hoverTime: Double?
 
     var body: some View {
         Card {
             HStack(alignment: .top, spacing: 14) {
-                Button { if item.clip.available { preview = PreviewClip(path: item.clip.path, title: item.clip.name ?? "") } } label: {
-                    Thumb(path: item.clip.thumb, available: item.clip.available, width: 180)
+                Button { if item.clip.available { preview = PreviewClip(path: item.clip.path, title: item.clip.name ?? "", start: hoverTime ?? 0) } } label: {
+                    Thumb(path: item.clip.thumb, available: item.clip.available, width: 180,
+                          scrub: Scrub(duration: item.clip.durationS ?? 0)) { hoverTime = $0 }
                 }.buttonStyle(.plain)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.clip.name ?? (item.clip.path as NSString).lastPathComponent).font(.headline)
@@ -378,7 +384,8 @@ struct CopiesCard: View {
     var body: some View {
         Card {
             HStack(alignment: .top, spacing: 14) {
-                Thumb(path: item.clip.thumb, available: item.clip.available, width: 160)
+                Thumb(path: item.clip.thumb, available: item.clip.available, width: 160,
+                      scrub: Scrub(duration: item.clip.durationS ?? 0))
                 VStack(alignment: .leading, spacing: 6) {
                     Text("\(item.files.count) copies · \(Fmt.bytes(item.clip.sizeBytes)) each").font(.headline)
                     ForEach(item.files, id: \.path) { f in

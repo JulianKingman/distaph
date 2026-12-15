@@ -52,7 +52,8 @@ def get(conn, cfg, vid: str) -> dict:
     for r in conn.execute(
             "SELECT i.idx, i.note, i.segment_id, "
             "coalesce(s.t_in, i.t_in) AS t_in, coalesce(s.t_out, i.t_out) AS t_out, "
-            "s.text, c.id AS clip_id, c.source_name, c.capture_date, c.path, c.visual_summary "
+            "s.text, c.id AS clip_id, c.source_name, c.capture_date, c.path, c.visual_summary, "
+            "c.duration_s AS clip_duration_s "
             "FROM video_item i LEFT JOIN segment s ON s.id = i.segment_id "
             "JOIN clip c ON c.id = coalesce(s.clip_id, i.clip_id) "
             "WHERE i.video_id = ? ORDER BY i.idx", (vid,)):

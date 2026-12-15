@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""thumbs — a small picture per clip for the grid and Inbox cards.
+"""thumbs — a small picture per clip for the grid and Inbox cards, and a
+strip of frames from across the clip for scrubbing by hovering.
 
-Stored in <library>/.distaph/thumbs/<clip_id>.jpg (not versioned; rebuilt
-any time). Clips whose drive isn't connected are skipped until it is.
+Stored in <library>/.distaph/thumbs/<clip_id>.jpg and <clip_id>.strip.jpg
+(not versioned; rebuilt any time). The app finds the strip next to the
+thumbnail. Clips whose drive isn't connected are skipped until it is.
 
 Usage: scripts/thumbs [clip_id ...] [--config PATH] [--db PATH] [--progress] [--json]
 """
@@ -14,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Progress, load_config, open_db, playable_path, thumbs_dir
-from engine.media import make_thumbnail, thumbnail_time
+from engine.media import make_strip, make_thumbnail, thumbnail_time
 
 
 def main():
@@ -34,9 +36,10 @@ def main():
     if args.clip_ids:
         rows = [r for r in rows if r["id"] in set(args.clip_ids)]
     else:
-        rows = [r for r in rows if not (out_dir / f"{r['id']}.jpg").exists()]
+        rows = [r for r in rows if not (out_dir / f"{r['id']}.jpg").exists()
+                or not (out_dir / f"{r['id']}.strip.jpg").exists()]
 
-    report = {"made": 0, "offline": [], "errors": []}
+    report = {"made": 0, "strips": 0, "offline": [], "errors": []}
     progress = Progress(args.progress, len(rows), "thumbnails")
     for r in rows:
         progress.item(r["source_name"] or r["id"])
@@ -45,9 +48,13 @@ def main():
             report["offline"].append(r["id"])
         else:
             try:
-                make_thumbnail(Path(path), thumbnail_time(r["duration_s"]),
-                               out_dir / f"{r['id']}.jpg")
-                report["made"] += 1
+                thumb, strip = out_dir / f"{r['id']}.jpg", out_dir / f"{r['id']}.strip.jpg"
+                if args.clip_ids or not thumb.exists():
+                    make_thumbnail(Path(path), thumbnail_time(r["duration_s"]), thumb)
+                    report["made"] += 1
+                if args.clip_ids or not strip.exists():
+                    make_strip(Path(path), r["duration_s"], strip)
+                    report["strips"] += 1
             except RuntimeError as e:
                 report["errors"].append({"clip_id": r["id"], "error": str(e)})
         progress.step()
@@ -55,7 +62,8 @@ def main():
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:
-        print(f"made {report['made']} thumbnail(s); {len(report['offline'])} offline")
+        print(f"made {report['made']} thumbnail(s) and {report['strips']} scrub strip(s); "
+              f"{len(report['offline'])} offline")
         for e in report["errors"]:
             print(f"  ERROR {e['clip_id']}: {e['error']}")
     sys.exit(1 if report["errors"] else 0)

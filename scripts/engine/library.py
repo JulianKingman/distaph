@@ -95,8 +95,9 @@ def clip(conn, cfg, clip_id: str) -> dict:
 
 def pending(conn, cfg, embedder: str | None) -> dict:
     """Work the Process button would do, per stage (the badge)."""
-    thumbs = {p.stem for p in thumbs_dir(cfg).glob("*.jpg")}
+    made = {p.name for p in thumbs_dir(cfg).glob("*.jpg")}
     live = [r["id"] for r in conn.execute("SELECT id FROM clip WHERE removed_at IS NULL")]
+    thumbs = {c for c in live if f"{c}.jpg" in made and f"{c}.strip.jpg" in made}
     q = lambda sql: conn.execute(sql).fetchone()[0]
     out = {
         "thumbnails": sum(1 for c in live if c not in thumbs),

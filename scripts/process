@@ -66,7 +66,7 @@ def summarize(stage: str, r: dict) -> str:
             bits.append(f"{len(r['offline_sources'])} source(s) offline")
         return ", ".join(bits)
     if stage == "thumbnails":
-        return f"{r.get('made', 0)} made"
+        return f"{r.get('made', 0)} made, {r.get('strips', 0)} scrub strips"
     if stage == "transcribe":
         return f"{len(r.get('transcribed', []))} transcribed"
     if stage == "caption":

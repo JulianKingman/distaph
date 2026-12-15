@@ -306,6 +306,7 @@ struct VideoItem: Decodable, Identifiable, Hashable {
     let captureDate: String?
     let path: String
     let visualSummary: String?
+    let clipDurationS: Double?
     let thumb: String?
     let available: Bool
     let shot: String?

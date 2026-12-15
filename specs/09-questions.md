@@ -117,5 +117,9 @@ each can be reversed.
   An unsigned app won't run on Apple Silicon.
 - **Deleting a project** only works when it's empty and has nothing inside it.
 - **Library sort options:** date filmed, recently added, name.
+- **Hover-scrub strips have 20 frames,** and a click on a hovered thumbnail
+  plays from that point (you didn't pick; both easy to change). A frame
+  is the stored whole frame nearest before its point, so it can be up to a
+  second or two off on phone footage; fine for finding a shot.
 - **A library that needs upgrading** makes the engine stop on purpose; the
   app now shows the upgrade screen for that instead of "engine stopped".
