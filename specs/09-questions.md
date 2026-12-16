@@ -123,3 +123,11 @@ each can be reversed.
   second or two off on phone footage; fine for finding a shot.
 - **A library that needs upgrading** makes the engine stop on purpose; the
   app now shows the upgrade screen for that instead of "engine stopped".
+- **A source that suddenly lists as empty is "unreadable", not "all
+  missing".** macOS hides a drive from a program it hasn't allowed in, with
+  no error, and a scan read that as all 341 clips gone. Now, if a source
+  shows nothing but the library has footage recorded there (or the folder
+  still counts subfolders it won't list), scanning says it can't see inside
+  and how to allow it, and changes nothing. The cost: emptying a source on
+  purpose shows that warning instead of marking clips missing.
+- **The project suggester can name a project twice**; repeats are dropped.

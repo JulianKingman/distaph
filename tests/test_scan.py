@@ -3,6 +3,7 @@ sources, take groups (specs/09-native-app.md, "Getting footage in")."""
 
 import os
 import shutil
+import sqlite3
 
 from conftest import make_clip, rows, run_script
 
@@ -51,6 +52,7 @@ def test_identical_copy_is_recorded_not_a_new_clip(env):
 
 def test_deleted_file_is_missing_and_offline_source_is_left_alone(env, tmp_path):
     make_clip(env.footage / "a.mov", duration=3, freq=440)
+    make_clip(env.footage / "b.mov", duration=3, freq=660)
     run_script("scan", env)
     os.remove(env.footage / "a.mov")
     r = run_script("scan", env)
@@ -60,6 +62,31 @@ def test_deleted_file_is_missing_and_offline_source_is_left_alone(env, tmp_path)
         f.write(f'\n[[sources]]\npath = "{tmp_path / "unplugged"}"\n')
     r = run_script("scan", env)
     assert r["offline_sources"] == [str(tmp_path / "unplugged")]
+
+
+def test_a_source_that_lists_empty_is_unreadable_not_gone(env, tmp_path):
+    # macOS hides a drive's contents from a program it hasn't allowed in, with
+    # no error: the folder just lists as empty. That must not mark the library
+    # missing.
+    make_clip(env.footage / "a.mov", duration=3, freq=440)
+    run_script("scan", env)
+    shutil.move(env.footage / "a.mov", tmp_path / "a.mov")
+    r = run_script("scan", env)
+    assert r["unreadable_sources"] == [str(env.footage)] and r["missing"] == []
+    assert rows(env, "SELECT status FROM file")[0]["status"] == "present"
+    shutil.move(tmp_path / "a.mov", env.footage / "a.mov")
+    r = run_script("scan", env)
+    assert r["unreadable_sources"] == [] and r["unchanged"] == 1
+
+
+def test_footage_marked_missing_comes_back_when_readable(env, tmp_path):
+    make_clip(env.footage / "a.mov", duration=3, freq=440)
+    run_script("scan", env)
+    with sqlite3.connect(env.db) as c:  # missing, the way last night's scan left it
+        c.execute("UPDATE file SET status = 'missing'")
+    r = run_script("scan", env)
+    assert r["new"] == [] and r["missing"] == []
+    assert rows(env, "SELECT status FROM file")[0]["status"] == "present"
 
 
 def test_packages_and_hidden_folders_are_skipped(env):

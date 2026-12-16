@@ -44,6 +44,21 @@ def find_videos(root: Path, *, only: list[Path] | None = None):
                     yield Path(dirpath) / name
 
 
+def looks_hidden(conn, root: Path) -> bool:
+    """A source that lists as empty when it can't be: macOS hides a drive's
+    contents from a program it hasn't allowed in, without any error. Two
+    tells: the library has footage recorded there, or the folder still counts
+    subfolders it won't list. Either way, don't conclude the footage is gone."""
+    prefix = root.as_posix().rstrip("/") + "/"
+    if conn.execute("SELECT 1 FROM file WHERE substr(path, 1, ?) = ? LIMIT 1",
+                    (len(prefix), prefix)).fetchone():
+        return True
+    try:
+        return os.stat(root).st_nlink > 2 and not os.listdir(root)
+    except OSError:
+        return True
+
+
 def pair_take_group(conn, clip_id: str, path: Path, duration_s: float) -> tuple[str | None, int]:
     """DoubleTake-style A/B angles: same stem, other letter, same folder,
     matching length. Returns (take_group, is_canonical_audio) for the new
@@ -72,7 +87,7 @@ def scan(conn, cfg, *, only: list[str] | None = None, progress=None) -> dict:
     `progress(done, total, label)` is called per file when given.
     """
     report = {"new": [], "moved": [], "copies": [], "missing": [], "offline_sources": [],
-              "unchanged": 0, "errors": []}
+              "unreadable_sources": [], "unchanged": 0, "errors": []}
     now = now_iso()
     known = {r["path"]: dict(r) for r in conn.execute("SELECT * FROM file")}
 
@@ -90,9 +105,13 @@ def scan(conn, cfg, *, only: list[str] | None = None, progress=None) -> dict:
                        or Path(p).resolve() == root]
             if not targets:
                 continue
-        else:
+        here = [(p, src) for p in find_videos(root, only=targets)]
+        if not here and looks_hidden(conn, root):
+            report["unreadable_sources"].append(src["path"])
+            continue
+        if targets is None:
             walked_roots.append(root)
-        found += [(p, src) for p in find_videos(root, only=targets)]
+        found += here
 
     # Nested sources would list the same file twice.
     seen_paths, unique = set(), []

@@ -48,7 +48,10 @@ and file names stay exactly as you organized them.
 source shows as available (the folder exists) or offline (its drive isn't
 plugged in). Clips from an offline source still appear everywhere, with their
 thumbnails, transcripts and captions; they just can't play until the drive is
-connected.
+connected. A source can also be **unreadable**: the folder is there but
+lists as empty when the library knows footage is in it (macOS does this,
+silently, to a program it hasn't allowed onto a drive). Scanning reports it
+and marks nothing missing.
 
 Ways in:
 

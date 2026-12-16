@@ -62,6 +62,8 @@ def summarize(stage: str, r: dict) -> str:
         for k, label in (("moved", "moved"), ("copies", "copies"), ("missing", "missing")):
             if r.get(k):
                 bits.append(f"{len(r[k])} {label}")
+        if r.get("unreadable_sources"):
+            bits.append(f"{len(r['unreadable_sources'])} source(s) unreadable")
         if r.get("offline_sources"):
             bits.append(f"{len(r['offline_sources'])} source(s) offline")
         return ", ".join(bits)
@@ -92,6 +94,11 @@ def problems(stage: str, r: dict) -> list[str]:
     offline = r.get("offline") or []
     if offline:
         out.append(f"{len(offline)} clip(s) skipped because their drive isn't connected.")
+    for s in r.get("unreadable_sources", []) or []:
+        out.append(f"Can't see any footage in {s}, though the library has clips there. "
+                   "If the drive is connected, macOS may be blocking Distaph: in System "
+                   "Settings, open Privacy & Security, then Files & Folders, and turn on "
+                   "Removable Volumes for Distaph. Nothing was marked missing.")
     for s in r.get("offline_sources", []) or []:
         out.append(f"Source offline (not connected): {s}")
     return out
