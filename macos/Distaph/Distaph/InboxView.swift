@@ -57,30 +57,28 @@ struct InboxView: View {
 }
 
 struct PreviewClip: Identifiable {
-    let path: String
+    let id: String  // the clip
     let title: String
     var start: Double = 0
-    var id: String { path }
 }
 
+/// A clip opened from the Inbox: the same panel as the Library's (player,
+/// details, transcript, what's in the picture, projects), in a window.
 struct PreviewSheet: View {
     let clip: PreviewClip
     @Environment(\.dismiss) private var dismiss
-    @State private var player = ClipPlayer()
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             HStack {
                 Text(clip.title).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: clip.path)]) }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            PlayerView(player: player.player).frame(minWidth: 720, minHeight: 405)
+            .padding(10)
+            ClipDetailView(clipID: clip.id, startAt: clip.start, inSheet: true) { dismiss() }
         }
-        .padding()
-        .onAppear { player.load(clip.path); player.play(from: clip.start) }
-        .onDisappear { player.player.pause() }
+        .frame(minWidth: 760, idealWidth: 820, minHeight: 680, idealHeight: 820)
     }
 }
 
@@ -137,7 +135,7 @@ struct ShootCard: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(shoot.clips) { c in
-                        Button { if c.available { preview = PreviewClip(path: c.path, title: c.name ?? c.path, start: hovered?.id == c.id ? hovered!.t : 0) } } label: {
+                        Button { preview = PreviewClip(id: c.id, title: c.name ?? c.path, start: hovered?.id == c.id ? hovered!.t : 0) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Thumb(path: c.thumb, available: c.available, width: 150,
                                       scrub: Scrub(duration: c.durationS ?? 0)) { t in
@@ -251,7 +249,7 @@ struct UndatedCard: View {
     var body: some View {
         Card {
             HStack(alignment: .top, spacing: 14) {
-                Button { if item.clip.available { preview = PreviewClip(path: item.clip.path, title: item.clip.name ?? "", start: hoverTime ?? 0) } } label: {
+                Button { preview = PreviewClip(id: item.clip.id, title: item.clip.name ?? "", start: hoverTime ?? 0) } label: {
                     Thumb(path: item.clip.thumb, available: item.clip.available, width: 180,
                           scrub: Scrub(duration: item.clip.durationS ?? 0)) { hoverTime = $0 }
                 }.buttonStyle(.plain)

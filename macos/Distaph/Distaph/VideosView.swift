@@ -107,7 +107,7 @@ struct VideoEditor: View {
                     List {
                         ForEach(video.items) { item in
                             MomentCard(item: item) { from in
-                                if item.available { preview = PreviewClip(path: item.path, title: item.text ?? item.shot ?? item.sourceName ?? "", start: from) }
+                                preview = PreviewClip(id: item.clipId, title: item.text ?? item.shot ?? item.sourceName ?? "", start: from)
                             } remove: {
                                 Task { await setItems(video.items.filter { $0.id != item.id }) }
                             }

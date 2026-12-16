@@ -93,6 +93,8 @@ The review screen, done properly. Each item is a card:
   whole shoot in one click, pick another project, or type a new name to create
   a project on the spot. Any clip can be opened, played (with its metadata,
   transcript and keyframe captions) and tagged differently from the rest.
+  It opens the same clip panel as the Library, in a window; with its drive
+  unplugged it still shows everything but the video.
   Several shoots can be accepted at once.
 - **Undated clip:** a date picker with suggestions: a date in the folder or
   file name, neighboring clips from the same shoot, a date mentioned in the

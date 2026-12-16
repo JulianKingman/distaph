@@ -175,6 +175,7 @@ struct ClipDetailView: View {
     @Environment(AppModel.self) private var model
     let clipID: String
     let startAt: Double
+    var inSheet = false  // opened from the Inbox: it has its own Done button
     let close: () -> Void
     @State private var clip: ClipDetail?
     @State private var player = ClipPlayer()
@@ -252,8 +253,10 @@ struct ClipDetailView: View {
             }
         }
         .toolbar {
-            ToolbarItem {
-                Button { close() } label: { Image(systemName: "sidebar.right") }.help("Close the clip")
+            if !inSheet {
+                ToolbarItem {
+                    Button { close() } label: { Image(systemName: "sidebar.right") }.help("Close the clip")
+                }
             }
         }
         .task(id: model.revision) { await load() }
@@ -338,7 +341,7 @@ struct ClipDetailView: View {
             let first = clip == nil
             clip = c
             player.load(c.playPath)
-            if first, startAt > 0 { player.play(from: startAt) }
+            if first, startAt > 0 || inSheet { player.play(from: startAt) }
         } catch { model.alert = error.localizedDescription }
     }
 
