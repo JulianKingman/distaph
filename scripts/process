@@ -96,9 +96,10 @@ def problems(stage: str, r: dict) -> list[str]:
         out.append(f"{len(offline)} clip(s) skipped because their drive isn't connected.")
     for s in r.get("unreadable_sources", []) or []:
         out.append(f"Can't see any footage in {s}, though the library has clips there. "
-                   "If the drive is connected, macOS may be blocking Distaph: in System "
-                   "Settings, open Privacy & Security, then Files & Folders, and turn on "
-                   "Removable Volumes for Distaph. Nothing was marked missing.")
+                   "Nothing was marked missing. Try ejecting the drive and plugging it "
+                   "back in. If it still shows nothing, macOS may be blocking Distaph: "
+                   "in System Settings, open Privacy & Security, then Files & Folders, "
+                   "and turn on Removable Volumes for Distaph.")
     for s in r.get("offline_sources", []) or []:
         out.append(f"Source offline (not connected): {s}")
     return out
