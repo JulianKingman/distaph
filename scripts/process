@@ -85,7 +85,10 @@ def problems(stage: str, r: dict) -> list[str]:
     for e in r.get("errors", []) or []:
         who = e.get("file") or e.get("clip_id") or e.get("shoot") or ""
         name = Path(who).name if "/" in str(who) else who
-        out.append(f"Couldn't {VERB[stage]} {name}: {e.get('error')}")
+        if name:
+            out.append(f"Couldn't {VERB[stage]} {name}: {e.get('error')}")
+        else:  # the whole step failed, not one clip
+            out.append(f"The {stage} step failed: {e.get('error')}")
     offline = r.get("offline") or []
     if offline:
         out.append(f"{len(offline)} clip(s) skipped because their drive isn't connected.")

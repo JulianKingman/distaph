@@ -42,5 +42,7 @@ def suggest_answer(prompt):
         return json.dumps({"projects": [], "new_project": {
             "name": "Stub Project", "parent": None, "reason": "nothing fits"}})
     pick = next((s for s in slugs if s.split("/")[-1] in folder), slugs[0])
-    return json.dumps({"projects": [{"slug": pick, "reason": f"stub picked {pick}"}],
-                       "new_project": None})
+    picks = [{"slug": pick, "reason": f"stub picked {pick}"}]
+    if os.environ.get("STUB_VLM_REPEAT_PROJECT"):  # real models sometimes do this
+        picks *= 2
+    return json.dumps({"projects": picks, "new_project": None})

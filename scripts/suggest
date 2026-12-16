@@ -156,7 +156,8 @@ def main():
         picks = []
         for p in answer.get("projects") or []:
             slug = str(p.get("slug", "")).strip()
-            if slug in projects:
+            # The model sometimes names the same project twice.
+            if slug in projects and slug not in {q[0] for q in picks}:
                 picks.append((slug, projects[slug]["title"], 0,
                               str(p.get("reason") or "").strip() or "suggested"))
         new = answer.get("new_project")

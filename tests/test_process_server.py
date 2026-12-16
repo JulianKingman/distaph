@@ -74,3 +74,15 @@ def test_engine_server_answers_and_saves(env):
     assert "filed 1 clip(s) in peru" in log
     facts = (env.library / "facts" / "clip_project.jsonl").read_text()
     assert '"project": "peru"' in facts
+
+
+def test_suggest_survives_a_project_named_twice(env):
+    sys.path.insert(0, str(SCRIPTS))
+    from common import load_config, open_db
+    from engine import projects
+    (env.footage / "music").mkdir()
+    make_clip(env.footage / "music" / "a.mov", duration=4, freq=440)
+    projects.create(open_db(load_config(str(env.cfg)), str(env.db)), "Music")
+    run_script("scan", env)
+    run_script("suggest", env, env_extra={"STUB_VLM_REPEAT_PROJECT": "1"})
+    assert [r["project"] for r in rows(env, "SELECT project FROM proposal")] == ["music"]
