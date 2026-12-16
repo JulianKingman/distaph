@@ -247,3 +247,141 @@ struct AddToVideoMenu<Label: View>: View {
         model.notice = "Added to “\(v.title)”."
     }
 }
+
+/// What a clip says and shows, as two labeled lines (scripts/summarize).
+struct ClipSummaryText: View {
+    let said: String?
+    let shows: String?
+    var lineLimit: Int? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let said, !said.isEmpty {
+                (Text("Said  ").bold().foregroundStyle(.secondary) + Text(said)).lineLimit(lineLimit)
+            }
+            if let shows, !shows.isEmpty {
+                (Text((said ?? "").isEmpty ? "No talking  " : "Shows  ").bold().foregroundStyle(.secondary) + Text(shows))
+                    .lineLimit(lineLimit)
+            }
+        }
+    }
+}
+
+/// A row of frames across a card: for one clip, start to end; for several,
+/// an even share of each, with a gap between clips. Drawn from the scrub
+/// strips (no video is read). Hovering a frame shows what's said at that
+/// moment; clicking opens the clip there.
+struct Reel: View {
+    struct Item: Identifiable {
+        let id: String       // clip id
+        let thumb: String?   // <clip>.jpg; its strip sits next to it
+        let duration: Double
+    }
+    let clips: [Item]
+    var frameHeight: CGFloat = 56
+    let open: (_ clipID: String, _ t: Double) -> Void
+
+    @Environment(AppModel.self) private var model
+    @State private var strips: [String: NSImage] = [:]
+    @State private var lines: [String: [Segment]] = [:]
+    @State private var hover: (clip: String, t: Double)?
+
+    private var frameWidth: CGFloat { frameHeight * 16 / 9 }
+    private let gap: CGFloat = 2
+    private let clipGap: CGFloat = 8
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            GeometryReader { geo in
+                HStack(spacing: clipGap) {
+                    ForEach(Array(shares(width: geo.size.width).enumerated()), id: \.offset) { _, share in
+                        HStack(spacing: gap) {
+                            ForEach(share.frames, id: \.self) { i in
+                                frame(share.item, i)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: frameHeight)
+            Text(hoverText ?? " ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .task(id: clips.map(\.id)) { await loadStrips() }
+    }
+
+    @ViewBuilder
+    private func frame(_ item: Item, _ i: Int) -> some View {
+        let t = item.duration * (Double(i) + 0.5) / Double(Thumb.stripFrames)
+        Button { open(item.id, t) } label: {
+            ZStack {
+                Rectangle().fill(.quaternary)
+                if let strip = strips[item.id] {
+                    Image(nsImage: strip).resizable()
+                        .frame(width: frameWidth * CGFloat(Thumb.stripFrames), height: frameHeight)
+                        .offset(x: -CGFloat(i) * frameWidth)
+                        .frame(width: frameWidth, height: frameHeight, alignment: .leading)
+                        .clipped()
+                }
+            }
+            .frame(width: frameWidth, height: frameHeight)
+            .clipShape(.rect(cornerRadius: 3))
+            .overlay {
+                if hover?.clip == item.id, abs((hover?.t ?? -1) - t) < 0.001 {
+                    RoundedRectangle(cornerRadius: 3).strokeBorder(.tint, lineWidth: 2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside {
+                hover = (item.id, t)
+                if lines[item.id] == nil { Task { await loadLines(item.id) } }
+            } else if hover?.clip == item.id, abs((hover?.t ?? -1) - t) < 0.001 {
+                hover = nil
+            }
+        }
+    }
+
+    /// Which strip frames each clip gets, given the width.
+    private func shares(width: CGFloat) -> [(item: Item, frames: [Int])] {
+        let usable = clips.filter { $0.duration > 0 }
+        guard !usable.isEmpty else { return [] }
+        let fit = max(1, Int((width + gap) / (frameWidth + gap)))
+        let shown = Array(usable.prefix(fit))
+        // Room left after the wider gaps between clips.
+        let room = width - CGFloat(shown.count - 1) * (clipGap - gap)
+        let total = max(shown.count, min(Thumb.stripFrames * shown.count, Int((room + gap) / (frameWidth + gap))))
+        return shown.enumerated().map { n, item in
+            let k = total / shown.count + (n < total % shown.count ? 1 : 0)
+            let picks = (0..<k).map { j in min(Thumb.stripFrames - 1, Int((Double(j) + 0.5) * Double(Thumb.stripFrames) / Double(k))) }
+            return (item, picks)
+        }
+    }
+
+    private var hoverText: String? {
+        guard let hover else { return nil }
+        let time = Fmt.timecode(hover.t)
+        guard let segs = lines[hover.clip] else { return time }
+        let line = segs.first(where: { $0.tIn <= hover.t && hover.t < $0.tOut })
+        return line.map { "\(time)  “\($0.text)”" } ?? "\(time)  (nothing said here)"
+    }
+
+    private func loadStrips() async {
+        for item in clips where strips[item.id] == nil {
+            guard let thumb = item.thumb, thumb.hasSuffix(".jpg") else { continue }
+            let path = String(thumb.dropLast(4)) + ".strip.jpg"
+            if let cached = StripCache.shared.object(forKey: path as NSString) { strips[item.id] = cached; continue }
+            // Not made yet (Process makes it): that clip's frames stay blank.
+            guard let img = await Task.detached(priority: .utility, operation: { NSImage(contentsOfFile: path) }).value else { continue }
+            StripCache.shared.setObject(img, forKey: path as NSString)
+            strips[item.id] = img
+        }
+    }
+
+    private func loadLines(_ clipID: String) async {
+        lines[clipID] = []  // asked once
+        do {
+            lines[clipID] = try await model.engine.call("library.clip", ["id": clipID], as: ClipDetail.self).segments
+        } catch { model.alert = error.localizedDescription }
+    }
+}

@@ -131,3 +131,8 @@ each can be reversed.
   and how to allow it, and changes nothing. The cost: emptying a source on
   purpose shows that warning instead of marking clips missing.
 - **The project suggester can name a project twice**; repeats are dropped.
+- **Clip summaries are their own Process step**, after describing frames,
+  rather than part of it: they need only text already in the library, so
+  they run with the drive unplugged. Three parts (about, said, shows), from
+  one model call per clip. The model starts most "said" lines with "The
+  speaker discusses…"; asking it not to didn't help, so it's left as is.

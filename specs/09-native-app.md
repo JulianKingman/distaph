@@ -96,6 +96,29 @@ The review screen, done properly. Each item is a card:
   It opens the same clip panel as the Library, in a window; with its drive
   unplugged it still shows everything but the video.
   Several shoots can be accepted at once.
+- **The side of a shoot card** shows what the shoot is, so it can be filed
+  without opening anything:
+  - **A summary** in three parts, written by the local model in a Process
+    step of its own ("Summarizing clips", `scripts/summarize`) from the
+    transcript and frame descriptions already in the library, so it never
+    needs the drive: **about** (a title of a few words), **said** (one or
+    two sentences on what's talked about; `clip.clip_summary`, the clip
+    gist `04-summaries.md` planned) and **shows** (one sentence on what's
+    seen). A clip is summarized once it's transcribed, and redone when its
+    transcript or frame descriptions change (their fingerprint is kept in
+    `clip_summary_input_hash`). A clip with no talking shows "No talking"
+    and what's seen. A one-clip shoot is titled by what it's about (the
+    folder name moves to the line under it); a shoot of several lists each
+    clip's title and what's said on one line, up to four, then "and N
+    more". The Library grid labels clips by what they're about too, and the
+    clip panel shows all three.
+  - **A reel**: one row of frames across the whole width of the card, taken
+    from the scrub strips, so it costs nothing new. For one clip it's that
+    clip's frames start to end; for a shoot of several, an even share of
+    frames from each, with a wider gap between clips. Hovering a frame shows
+    the time and what's said there; clicking opens the clip there.
+  - Summaries take about 5–10 seconds a clip; the first run for an
+    archive of 341 clips is roughly 30–60 minutes.
 - **Undated clip:** a date picker with suggestions: a date in the folder or
   file name, neighboring clips from the same shoot, a date mentioned in the
   transcript, the file's modified date (shown as a suggestion only, never

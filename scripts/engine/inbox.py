@@ -42,7 +42,8 @@ def clip_card(conn, cfg, c: dict) -> dict:
             "duration_s": c["duration_s"], "capture_date": c["capture_date"],
             "thumb": thumb_url(cfg, c["id"]),
             "available": os.path.exists(c["path"]),
-            "transcribed": c["transcribed_at"] is not None}
+            "transcribed": c["transcribed_at"] is not None,
+            "about": c["clip_about"], "said": c["clip_summary"], "shows": c["clip_shows"]}
 
 
 def shoots(conn, cfg) -> list[dict]:

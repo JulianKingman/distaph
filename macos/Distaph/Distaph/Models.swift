@@ -33,11 +33,12 @@ struct Pending: Decodable {
     let thumbnails: Int
     let transcribe: Int
     let caption: Int
+    let summarize: Int
     let suggest: Int
     let index: Int?
     let newClips: Int
 
-    var total: Int { thumbnails + transcribe + caption + suggest + (index ?? 0) }
+    var total: Int { thumbnails + transcribe + caption + summarize + suggest + (index ?? 0) }
 }
 
 struct JobMeta: Decodable, Hashable {
@@ -89,6 +90,7 @@ struct ClipSummary: Decodable, Identifiable, Hashable {
     let available: Bool
     let projects: [String]
     let visualSummary: String?
+    let about: String?
 }
 
 struct ClipDetail: Decodable {
@@ -104,6 +106,9 @@ struct ClipDetail: Decodable {
     let height: Int?
     let sizeBytes: Int
     let visualSummary: String?
+    let clipAbout: String?
+    let clipSummary: String?   // what's said
+    let clipShows: String?
     let thumb: String?
     let playPath: String?
     let files: [ClipFile]
@@ -166,6 +171,9 @@ struct ClipCard: Decodable, Identifiable, Hashable {
     let thumb: String?
     let available: Bool
     let transcribed: Bool?
+    let about: String?
+    let said: String?
+    let shows: String?
 }
 
 struct Shoot: Decodable, Identifiable {
@@ -429,6 +437,7 @@ enum Fmt {
     static let stageNames: [String: String] = [
         "scan": "Finding footage", "thumbnails": "Making thumbnails",
         "transcribe": "Transcribing", "caption": "Describing frames",
+        "summarize": "Summarizing clips",
         "suggest": "Suggesting projects", "duplicates": "Looking for duplicates",
         "index": "Indexing for search",
     ]

@@ -42,12 +42,14 @@ STAGES = {
     "thumbnails": "thumbs",
     "transcribe": "transcribe",
     "caption": "caption",
+    "summarize": "summarize",
     "suggest": "suggest",
     "duplicates": "dupes",
     "index": "embed",
 }
 VERB = {"scan": "read", "thumbnails": "make a thumbnail for",
         "transcribe": "transcribe", "caption": "describe the frames of",
+        "summarize": "summarize",
         "suggest": "suggest projects for", "duplicates": "compare",
         "index": "index"}
 
@@ -73,6 +75,8 @@ def summarize(stage: str, r: dict) -> str:
         return f"{len(r.get('transcribed', []))} transcribed"
     if stage == "caption":
         return f"{len(r.get('captioned', []))} described"
+    if stage == "summarize":
+        return f"{len(r.get('summarized', []))} summarized"
     if stage == "suggest":
         return f"{len(r.get('shoots', []))} shoot(s) suggested"
     if stage == "duplicates":

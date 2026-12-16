@@ -120,8 +120,9 @@ struct ShootCard: View {
         Card {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(shoot.folderLabel).font(.headline)
-                    Text([shoot.day.map { Fmt.day($0) } ?? "No date", shoot.source,
+                    Text(title).font(.headline)
+                    Text([title == shoot.folderLabel ? nil : shoot.folderLabel,
+                          shoot.day.map { Fmt.day($0) } ?? "No date", shoot.source,
                           "\(shoot.clips.count) clip\(shoot.clips.count == 1 ? "" : "s")",
                           Fmt.duration(shoot.clips.compactMap(\.durationS).reduce(0, +))]
                         .compactMap { $0 }.joined(separator: " · "))
@@ -132,21 +133,28 @@ struct ShootCard: View {
                     Image(systemName: "folder")
                 }.buttonStyle(.borderless).help(shoot.folder)
             }
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(shoot.clips) { c in
-                        Button { preview = PreviewClip(id: c.id, title: c.name ?? c.path, start: hovered?.id == c.id ? hovered!.t : 0) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Thumb(path: c.thumb, available: c.available, width: 150,
-                                      scrub: Scrub(duration: c.durationS ?? 0)) { t in
-                                    hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(shoot.clips) { c in
+                            Button { open(c, at: hovered?.id == c.id ? hovered!.t : 0) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Thumb(path: c.thumb, available: c.available, width: 150,
+                                          scrub: Scrub(duration: c.durationS ?? 0)) { t in
+                                        hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
+                                    }
+                                    Text(c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
+                                    Text(Fmt.duration(c.durationS)).font(.caption2).foregroundStyle(.secondary)
                                 }
-                                Text(c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
-                                Text(Fmt.duration(c.durationS)).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }.buttonStyle(.plain)
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }
+                .frame(width: CGFloat(min(shoot.clips.count, 3)) * 158 - 8)
+                summary.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Reel(clips: shoot.clips.map { Reel.Item(id: $0.id, thumb: $0.thumb, duration: $0.durationS ?? 0) }) { id, t in
+                if let c = shoot.clips.first(where: { $0.id == id }) { open(c, at: t) }
             }
             if shoot.waitingForSuggestion {
                 Label("Process to get project suggestions — or choose yourself.", systemImage: "sparkles")
@@ -202,6 +210,36 @@ struct ShootCard: View {
         guard let i = slug.lastIndex(of: "/") else { return nil }
         let p = String(slug[..<i])
         return model.projects.contains { $0.slug == p } ? p : nil
+    }
+
+    /// One clip: what it's about. Several: the folder (each clip's summary
+    /// is listed beside the thumbnails).
+    private var title: String {
+        shoot.clips.count == 1 ? (shoot.clips[0].about ?? shoot.folderLabel) : shoot.folderLabel
+    }
+
+    @ViewBuilder
+    private var summary: some View {
+        if shoot.clips.allSatisfy({ $0.about == nil }) {
+            Text("No summary yet: Process makes one from what's said and shown.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if shoot.clips.count == 1, let c = shoot.clips.first {
+            ClipSummaryText(said: c.said, shows: c.shows, lineLimit: 3).font(.callout)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(shoot.clips.prefix(4)) { c in
+                    (Text(c.about ?? c.name ?? "").bold() + Text(c.said.map { "  " + $0 } ?? c.shows.map { "  " + $0 } ?? ""))
+                        .lineLimit(1)
+                }
+                if shoot.clips.count > 4 {
+                    Text("and \(shoot.clips.count - 4) more").foregroundStyle(.secondary)
+                }
+            }.font(.callout)
+        }
+    }
+
+    private func open(_ c: ClipCard, at t: Double) {
+        preview = PreviewClip(id: c.id, title: c.about ?? c.name ?? c.path, start: t)
     }
 
     private func fileSuggested() async {

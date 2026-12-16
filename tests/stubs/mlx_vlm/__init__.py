@@ -28,6 +28,8 @@ def generate(model, processor, prompt, image=None, **kwargs):
         return SimpleNamespace(text=f"{JUNK}Stub caption of frame {stem}.")
     if "PROJECTS (slug" in prompt:
         return SimpleNamespace(text=JUNK + suggest_answer(prompt))
+    if "short labels for one clip" in prompt:
+        return SimpleNamespace(text=JUNK + summary_answer(prompt))
     return SimpleNamespace(text=f"{JUNK}A stub visual summary of the whole clip.")
 
 
@@ -46,3 +48,18 @@ def suggest_answer(prompt):
     if os.environ.get("STUB_VLM_REPEAT_PROJECT"):  # real models sometimes do this
         picks *= 2
     return json.dumps({"projects": picks, "new_project": None})
+
+
+def summary_answer(prompt):
+    """Clip summary: echoes the start of the transcript, so tests can tell
+    a remade summary from an old one. STUB_VLM_SUMMARY_NO_TITLE leaves the
+    title out, like a model that ignored the instructions."""
+    import json
+    import re
+    said = re.search(r"transcript[^)]*\):\n(.*?)\n\nWhat is SEEN", prompt, re.S).group(1)
+    seen = re.search(r"frames, in order\):\n(.*?)\n\nAnswer", prompt, re.S).group(1)
+    talks = said != "(nobody talks)"
+    return json.dumps({
+        "about": "" if os.environ.get("STUB_VLM_SUMMARY_NO_TITLE") else "Stub title",
+        "said": f"Talks about {said[:30]}" if talks else "",
+        "shows": "Stub shows" if seen != "(not described yet)" else ""})

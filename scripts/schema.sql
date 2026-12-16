@@ -20,8 +20,10 @@ CREATE TABLE IF NOT EXISTS clip (
     width         INTEGER,
     height        INTEGER,
     signature     TEXT,               -- frame hashes for duplicate detection (dupes.py)
-    clip_summary  TEXT,
-    clip_summary_input_hash TEXT,
+    clip_about    TEXT,               -- what it's about, a few words (scripts/summarize)
+    clip_summary  TEXT,               -- what's said
+    clip_shows    TEXT,               -- what's seen
+    clip_summary_input_hash TEXT,     -- of the transcript + frame descriptions they came from
     visual_summary TEXT,
     visual_summary_input_hash TEXT,
     take_group    TEXT,

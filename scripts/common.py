@@ -199,8 +199,17 @@ def open_db(cfg: dict, db_override: str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     _add_picture_moments(conn)
+    _add_clip_summary_columns(conn)
     conn.executescript(SCHEMA_PATH.read_text())
     return conn
+
+
+def _add_clip_summary_columns(conn):
+    """Libraries made before clip summaries lack two of their columns."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(clip)")]
+    for col in ("clip_about", "clip_shows"):
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE clip ADD COLUMN {col} TEXT")
 
 
 def _add_picture_moments(conn):

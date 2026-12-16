@@ -1,0 +1,105 @@
+#!/usr/bin/env -S uv run --script --quiet
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["mlx-vlm"]
+# ///
+"""summarize — short summaries of each clip for the Inbox and Library.
+
+Per specs/09-native-app.md: the local model (config [models].vlm) reads a
+clip's transcript and frame descriptions and writes what it's about (a
+title), what's said, and what's shown. Only clips whose transcript or frame
+descriptions changed since their last summary are redone. Never needs the
+footage itself.
+
+Usage: scripts/summarize [clip_id ...] [--config PATH] [--db PATH]
+                         [--progress] [--json]
+  With clip ids: redo just those, even if up to date.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import Progress, die, load_config, open_db
+from engine import summaries
+
+
+def first_json_object(text: str) -> dict:
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        for i in range(start, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start:i + 1])
+                    except json.JSONDecodeError:
+                        break
+        start = text.find("{", start + 1)
+    raise ValueError(f"no JSON in the model's answer: {text[:200]!r}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("clip_ids", nargs="*")
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    ap.add_argument("--progress", action="store_true")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    model_repo = cfg.get("models", {}).get("vlm")
+    if not model_repo or model_repo == "TBD":
+        die("config [models].vlm is unset")
+    conn = open_db(cfg, args.db)
+
+    if args.clip_ids:
+        ready = summaries.inputs(conn, args.clip_ids)
+        not_ready = [cid for cid in args.clip_ids if cid not in ready]
+        if not_ready:
+            die("nothing to summarize yet (unknown, not transcribed, or no "
+                f"transcript or frame descriptions): {', '.join(not_ready)}")
+        todo = [(cid, ready[cid]) for cid in args.clip_ids]
+    else:
+        todo = [(cid, i) for cid, i in summaries.inputs(conn).items() if i["stale"]]
+
+    report = {"model": model_repo, "summarized": [], "errors": []}
+    progress = Progress(args.progress, len(todo), "summarize")
+    if todo:
+        from mlx_vlm import generate, load  # deferred: slow import
+        from mlx_vlm.prompt_utils import apply_chat_template
+        model, processor = load(model_repo)
+
+    for cid, i in todo:
+        progress.item(cid)
+        try:
+            chat = apply_chat_template(processor, model.config, summaries.prompt(i),
+                                       num_images=0)
+            r = generate(model, processor, chat, max_tokens=220, temperature=0.0,
+                         verbose=False)
+            got = summaries.check(i, first_json_object(r.text if hasattr(r, "text") else str(r)))
+        except (ValueError, RuntimeError) as e:
+            report["errors"].append({"clip_id": cid, "error": str(e)})
+            progress.step()
+            continue
+        summaries.save(conn, cid, i, got)
+        report["summarized"].append({"clip_id": cid, **got})
+        progress.step()
+
+    if args.as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(f"summarized {len(report['summarized'])} clip(s) with {model_repo}")
+        for e in report["errors"]:
+            print(f"  ERROR {e['clip_id']}: {e['error']}")
+    sys.exit(1 if report["errors"] else 0)
+
+
+if __name__ == "__main__":
+    main()

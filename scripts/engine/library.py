@@ -3,6 +3,7 @@
 import os
 
 from common import playable_path, source_for, sources, thumbs_dir
+from engine import summaries
 
 
 def thumb_url(cfg, clip_id: str) -> str | None:
@@ -58,7 +59,8 @@ def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
                     "thumb": thumb_url(cfg, r["id"]),
                     "available": os.path.exists(r["path"]),
                     "projects": projects.get(r["id"], []),
-                    "visual_summary": r["visual_summary"]})
+                    "visual_summary": r["visual_summary"],
+                    "about": r["clip_about"]})
     return {"total": total, "offset": offset, "clips": out}
 
 
@@ -105,6 +107,7 @@ def pending(conn, cfg, embedder: str | None) -> dict:
                         "AND is_canonical_audio = 1 AND transcribed_at IS NULL"),
         "caption": q("SELECT count(*) FROM clip WHERE removed_at IS NULL "
                      "AND id NOT IN (SELECT DISTINCT clip_id FROM keyframe)"),
+        "summarize": len(summaries.stale(conn)),
         "suggest": q("SELECT count(*) FROM clip WHERE removed_at IS NULL "
                      "AND reviewed_at IS NULL AND id NOT IN (SELECT clip_id FROM clip_project) "
                      "AND suggested_at IS NULL"),

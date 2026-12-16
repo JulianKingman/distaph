@@ -145,6 +145,7 @@ struct ProcessButton: View {
         if p.thumbnails > 0 { parts.append("\(p.thumbnails) need thumbnails") }
         if p.transcribe > 0 { parts.append("\(p.transcribe) to transcribe") }
         if p.caption > 0 { parts.append("\(p.caption) to describe") }
+        if p.summarize > 0 { parts.append("\(p.summarize) to summarize") }
         if p.suggest > 0 { parts.append("\(p.suggest) waiting for project suggestions") }
         if let i = p.index, i > 0 { parts.append("\(i) to index for search") }
         return parts.isEmpty ? "Everything is processed." : parts.joined(separator: ", ")
