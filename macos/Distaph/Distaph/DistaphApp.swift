@@ -15,11 +15,20 @@ struct DistaphApp: App {
                 .frame(minWidth: 980, minHeight: 640)
                 .task {
                     appDelegate.model = model
+                    ShortcutHints.shared.start()
                     await model.start()
                 }
         }
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(before: .sidebar) {
+                ForEach(AppSection.allCases) { s in
+                    Button(s.title) { model.section = s }
+                        .keyboardShortcut(s.shortcutKey, modifiers: .command)
+                        .disabled(model.phase != .ready)
+                }
+                Divider()
+            }
             CommandMenu("Library") {
                 Button("Process New Footage") { Task { await model.startProcess() } }
                     .keyboardShortcut("p", modifiers: [.command, .shift])

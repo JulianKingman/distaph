@@ -385,3 +385,95 @@ struct Reel: View {
         } catch { model.alert = error.localizedDescription }
     }
 }
+
+// MARK: Shortcut hints
+
+/// Watches for ⌘ held on its own. After a short hold, `showing` turns on so
+/// screens can show each control's shortcut on top of it; pressing any other
+/// key (a real shortcut like ⌘C), adding another modifier, letting go, or
+/// leaving the app turns it off again.
+@MainActor
+@Observable
+final class ShortcutHints {
+    static let shared = ShortcutHints()
+
+    private(set) var showing = false
+    private var pending: Task<Void, Never>?
+    private var monitor: Any?
+
+    /// How long ⌘ must be held before hints appear, so quick shortcuts
+    /// don't flash them.
+    private static let holdDelay: Duration = .milliseconds(450)
+
+    func start() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+            self?.handle(event)
+            return event
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.hide() }
+        }
+    }
+
+    private func handle(_ event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        if event.type == .flagsChanged, flags == .command {
+            guard pending == nil, !showing else { return }
+            pending = Task { [weak self] in
+                try? await Task.sleep(for: Self.holdDelay)
+                guard !Task.isCancelled, let self else { return }
+                self.pending = nil
+                withAnimation(.easeOut(duration: 0.12)) { self.showing = true }
+            }
+        } else {
+            hide()
+        }
+    }
+
+    private func hide() {
+        pending?.cancel()
+        pending = nil
+        if showing { withAnimation(.easeIn(duration: 0.08)) { showing = false } }
+    }
+}
+
+/// A small key cap ("⌘1") laid over a control while ⌘ is held. It's an
+/// overlay, so nothing around it moves when it appears.
+struct ShortcutHintBadge: View {
+    let keys: String
+    var body: some View {
+        Text(keys)
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
+            .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+            .fixedSize()
+            .allowsHitTesting(false)
+    }
+}
+
+extension View {
+    /// Shows `keys` over this view, at `alignment`, while ⌘ is held.
+    func shortcutHint(_ keys: String, alignment: Alignment = .trailing) -> some View {
+        modifier(ShortcutHintOverlay(keys: keys, alignment: alignment))
+    }
+}
+
+private struct ShortcutHintOverlay: ViewModifier {
+    let keys: String
+    let alignment: Alignment
+    func body(content: Content) -> some View {
+        content.overlay(alignment: alignment) {
+            if ShortcutHints.shared.showing {
+                ShortcutHintBadge(keys: keys).transition(.opacity)
+            }
+        }
+    }
+}

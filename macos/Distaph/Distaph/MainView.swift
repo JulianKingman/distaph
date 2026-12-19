@@ -15,6 +15,8 @@ struct MainView: View {
             List(selection: $model.section) {
                 ForEach(AppSection.allCases) { s in
                     Label(s.title, systemImage: s.icon)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .shortcutHint("⌘\(s.number)")
                         .badge(badge(for: s))
                         .tag(s)
                 }
@@ -137,6 +139,7 @@ struct ProcessButton: View {
             }
         }
         .help(helpText(pending))
+        .shortcutHint("⇧⌘P", alignment: .center)
         .popover(isPresented: $showProgress, arrowEdge: .bottom) { JobPanel() }
     }
 

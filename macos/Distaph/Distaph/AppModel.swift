@@ -37,6 +37,9 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable {
         case .settings: "gearshape"
         }
     }
+    /// ⌘1, ⌘2, … in sidebar order.
+    var number: Int { Self.allCases.firstIndex(of: self)! + 1 }
+    var shortcutKey: KeyEquivalent { KeyEquivalent(Character(String(number))) }
 }
 
 struct DeleteRequest: Identifiable {
