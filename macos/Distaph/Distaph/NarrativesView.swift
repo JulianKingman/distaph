@@ -43,7 +43,7 @@ struct NarrativesView: View {
                     NarrativeEditor(narrativeID: selected).id(selected)
                 } else {
                     ContentUnavailableView("No narrative selected", systemImage: "point.3.connected.trianglepath.dotted",
-                                           description: Text("A narrative is a meaning running through events, like building the charango, which later comes to mean something about patience. Make one, then add moments to it from the Library or a video."))
+                                           description: Text("A narrative is the meaning running through a series of events, which can change as more happens. Make one, then add moments to it from the Library or a video."))
                 }
             }
             .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
