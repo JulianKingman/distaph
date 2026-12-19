@@ -15,6 +15,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -151,17 +152,36 @@ def playable_path(conn, clip_id: str) -> str | None:
     return None
 
 
-def move_to_trash(path: str) -> None:
+# Files moved to the Trash since the engine last asked (engine/undo.py makes
+# them part of the command's undo step).
+TRASHED: list[dict] = []
+
+
+def move_to_trash(path: str) -> str:
     """macOS Trash (recoverable until emptied), via the system's own tool.
-    DISTAPH_TRASH_DIR (tests only) moves into that folder instead."""
+    Returns where the file went in the Trash. DISTAPH_TRASH_DIR (tests only)
+    moves into that folder instead."""
+    fp = fingerprint(Path(path))
     test_dir = os.environ.get("DISTAPH_TRASH_DIR")
     if test_dir:
-        os.rename(path, Path(test_dir) / Path(path).name)
-        return
-    r = subprocess.run(["/usr/bin/trash", path], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"couldn't move {path} to the Trash: "
-                           f"{(r.stderr or r.stdout).strip()}")
+        dest = Path(test_dir) / Path(path).name
+        n = 2
+        while dest.exists():
+            dest = Path(test_dir) / f"{Path(path).stem} {n}{Path(path).suffix}"
+            n += 1
+        os.rename(path, dest)
+    else:
+        r = subprocess.run(["/usr/bin/trash", "-v", path], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"couldn't move {path} to the Trash: "
+                               f"{(r.stderr or r.stdout).strip()}")
+        m = re.search(r'to "(.*)"\s*$', r.stdout.strip())
+        if not m:
+            raise RuntimeError(f"moved {path} to the Trash but couldn't tell where: "
+                               f"{r.stdout.strip()!r}")
+        dest = Path(m.group(1))
+    TRASHED.append({"path": path, "trash": str(dest), "fp": fp})
+    return str(dest)
 
 
 # ------------------------------------------------------------------ database

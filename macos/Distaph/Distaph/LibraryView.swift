@@ -31,6 +31,11 @@ struct LibraryView: View {
                     searchList
                 } else {
                     grid
+                        .focusable()
+                        .focusEffectDisabled()
+                        .onDeleteCommand {
+                            if let id = selected { Task { await model.askDelete([id]) { if selected == id { selected = nil } } } }
+                        }
                 }
             }
             .frame(minWidth: 420)
@@ -101,6 +106,9 @@ struct LibraryView: View {
                     }
                     .buttonStyle(.plain)
                     .help(c.visualSummary ?? c.path)
+                    .contextMenu {
+                        Button("Move to Trash…") { Task { await model.askDelete([c.id]) { if selected == c.id { selected = nil } } } }
+                    }
                 }
             }
             .padding(12)
@@ -253,6 +261,11 @@ struct ClipDetailView: View {
             }
         }
         .toolbar {
+            ToolbarItem {
+                Button { Task { await model.askDelete([clipID]) { close() } } } label: {
+                    Image(systemName: "trash")
+                }.help("Move this clip's footage to the Trash")
+            }
             if !inSheet {
                 ToolbarItem {
                     Button { close() } label: { Image(systemName: "sidebar.right") }.help("Close the clip")

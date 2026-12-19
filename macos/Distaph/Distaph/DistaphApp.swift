@@ -35,6 +35,7 @@ struct DistaphApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         @Bindable var model = model
@@ -57,6 +58,16 @@ struct RootView: View {
                 }
             }
         }
+        .confirmationDialog(model.deleteRequest?.question ?? "", isPresented: Binding(
+            get: { model.deleteRequest != nil }, set: { if !$0 { model.deleteRequest = nil } }),
+            presenting: model.deleteRequest) { r in
+            Button("Move to Trash", role: .destructive) { Task { await model.confirmDelete(r) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("You can undo this with ⌘Z while Distaph is open, or put the files back from the Trash.")
+        }
+        .onAppear { model.undoManager = undoManager }
+        .onChange(of: undoManager) { _, um in model.undoManager = um }
         .alert("Something went wrong", isPresented: Binding(
             get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("OK") { model.alert = nil }

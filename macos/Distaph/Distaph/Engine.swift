@@ -26,6 +26,9 @@ final class Engine {
 
     /// Called when the engine stops on its own (a crash): the message says why.
     var onStopped: ((String) -> Void)?
+    /// Called when a change can be undone: the engine's name for the undo
+    /// step, and what Edit › Undo should call it.
+    var onUndoable: ((String, String) -> Void)?
 
     static let decoder: JSONDecoder = {
         let d = JSONDecoder()
@@ -138,6 +141,10 @@ final class Engine {
         }
         guard let id = obj["id"] as? Int, let cont = pending.removeValue(forKey: id) else { return }
         if obj["ok"] as? Bool == true {
+            if let u = obj["undo"] as? [String: Any], let step = u["step"] as? String,
+               let label = u["label"] as? String {
+                onUndoable?(step, label)
+            }
             let result = obj["result"] ?? NSNull()
             let data = (try? JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])) ?? Data("null".utf8)
             cont.resume(returning: data)

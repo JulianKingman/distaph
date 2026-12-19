@@ -442,3 +442,16 @@ enum Fmt {
         "index": "Indexing for search",
     ]
 }
+
+struct DeletePlan: Decodable {
+    let clips: Int
+    let files: Int
+    let bytes: Int
+    let usedInVideos: [String: [String]]
+    let offline: [String]
+}
+
+struct DeleteResult: Decodable {
+    let deleted: Int
+    let trashed: [String]
+}

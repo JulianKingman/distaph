@@ -147,6 +147,9 @@ struct ShootCard: View {
                                     Text(Fmt.duration(c.durationS)).font(.caption2).foregroundStyle(.secondary)
                                 }
                             }.buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Move to Trash…") { Task { await model.askDelete([c.id]) } }
+                            }
                         }
                     }
                 }
@@ -184,6 +187,12 @@ struct ShootCard: View {
                 Button("Choose Projects…") { choosing = true }
                 Spacer()
                 Button("No Project") { Task { await noProject() } }.disabled(working)
+                Button { Task { await model.askDelete(shoot.clips.map(\.id)) } } label: {
+                    Image(systemName: "trash")
+                }
+                .disabled(working)
+                .help(shoot.clips.count == 1 ? "Move this clip's footage to the Trash"
+                      : "Move these \(shoot.clips.count) clips' footage to the Trash")
             }
         }
         .onAppear { if picked.isEmpty, let first = shoot.suggested.first { picked = [first.project] } }

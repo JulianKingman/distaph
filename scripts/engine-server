@@ -30,13 +30,29 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common
 from common import (OldLibraryError, commit_library, load_config, open_db,
                     resolve_path, sources)
-from engine import inbox, jobs, library, projects, search, settings, videos
+from engine import inbox, jobs, library, projects, search, settings, undo, videos
 
 SAVE_AFTER_IDLE_S = 4.0
 EXPECTED = (ValueError, KeyError, RuntimeError, inbox.InboxError,
-            projects.ProjectError, videos.VideoError)
+            projects.ProjectError, videos.VideoError, undo.UndoError)
+
+# Commands that can be undone, with the name Edit › Undo shows for each
+# (specs/10-undo-and-delete.md).
+UNDO_LABELS = {
+    "inbox.assign": "Filing", "inbox.unassign": "Taking Out of Project",
+    "inbox.no_project": "None Fit", "inbox.set_date": "Set Date",
+    "inbox.dupe_same": "Remove Duplicate", "inbox.dupe_different": "Not Duplicates",
+    "inbox.copies_keep": "Remove Copies", "inbox.copies_keep_all": "Keep Every Copy",
+    "inbox.delete": "Delete", "projects.create": "New Project",
+    "projects.rename": "Rename Project", "projects.set_notes": "Project Description",
+    "projects.move": "Move Project", "projects.delete": "Delete Project",
+    "videos.create": "New Video", "videos.update": "Video Details",
+    "videos.delete": "Delete Video", "videos.set_items": "Edit Video",
+    "videos.add_items": "Add to Video", "videos.shortlist": "Shortlist",
+}
 
 
 class Server:
@@ -46,6 +62,9 @@ class Server:
         self.conn = open_db(self.cfg, db_path)
         self.dirty_since = None
         self.changes: list[str] = []
+        undo.install(self.conn)
+        self.steps: dict[str, dict] = {}   # undo steps, by the app's name for them
+        self.next_step = 1
 
     def reload_config(self):
         self.cfg = load_config(self.config_path)
@@ -112,6 +131,19 @@ class Server:
             r = inbox.copies_keep(c, a["clip_id"], a["keep_path"])
             self.changed(f"removed {len(r['trashed'])} identical copies")
             return r
+        if cmd == "inbox.delete_plan":
+            return inbox.delete_plan(c, a["clip_ids"])
+        if cmd == "inbox.delete":
+            r = inbox.delete_clips(c, a["clip_ids"])
+            self.changed(f"deleted {r['deleted']} clip(s)")
+            return r
+        if cmd == "undo.apply":
+            step = self.steps.pop(str(a["step"]), None)
+            if step is None:
+                raise undo.UndoError("there's nothing to undo there any more.")
+            self.steps[str(a["record_as"])] = undo.apply(c, step)
+            self.changed(f"undid: {step['label'].lower()}")
+            return None
         if cmd == "inbox.copies_keep_all":
             inbox.copies_keep_all(c, a["clip_id"])
             self.changed("kept every copy")
@@ -280,9 +312,20 @@ class Server:
             self.reply({"id": None, "ok": False, "error": "not JSON"})
             return
         rid = req.get("id")
+        cmd = req.get("cmd", "")
+        undo.take(self.conn)
+        common.TRASHED.clear()
         try:
-            result = self.handle(req.get("cmd", ""), req.get("args") or {})
-            self.reply({"id": rid, "ok": True, "result": result})
+            result = self.handle(cmd, req.get("args") or {})
+            msg = {"id": rid, "ok": True, "result": result}
+            step = {"label": UNDO_LABELS.get(cmd), "sql": undo.take(self.conn),
+                    "files": {"trashed": list(common.TRASHED), "restored": []}}
+            if step["label"] and (step["sql"] or step["files"]["trashed"]):
+                name = f"e{self.next_step}"
+                self.next_step += 1
+                self.steps[name] = step
+                msg["undo"] = {"step": name, "label": step["label"]}
+            self.reply(msg)
         except EXPECTED as e:
             msg = e.args[0] if e.args else str(e)
             self.reply({"id": rid, "ok": False, "error": str(msg)})

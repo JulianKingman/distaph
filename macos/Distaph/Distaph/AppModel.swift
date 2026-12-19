@@ -37,6 +37,18 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable {
     }
 }
 
+struct DeleteRequest: Identifiable {
+    let id = UUID()
+    let clipIDs: [String]
+    let plan: DeletePlan
+    let done: () -> Void
+
+    var question: String {
+        let n = plan.clips == 1 ? "this clip" : "\(plan.clips) clips"
+        return "Move \(n) (\(ByteCountFormatter.string(fromByteCount: Int64(plan.bytes), countStyle: .file))) to the Trash?"
+    }
+}
+
 /// A job the app is following (processing, a scan, a model download).
 struct FollowedJob: Equatable {
     var meta: JobMeta
@@ -77,6 +89,8 @@ final class AppModel {
     var libraryProjectFilter: String?
 
     let engine = Engine()
+    /// The window's undo list (Edit › Undo), set by the window.
+    var undoManager: UndoManager?
     private var pollTask: Task<Void, Never>?
 
     // MARK: Start-up
@@ -102,6 +116,10 @@ final class AppModel {
         engine.onStopped = { [weak self] message in
             self?.phase = .failed(message)
         }
+        engine.onUndoable = { [weak self] step, label in
+            self?.registerUndo(step: step, label: label)
+        }
+        undoManager?.removeAllActions()  // steps belong to one engine run
         do {
             switch try await engine.start(appRoot: appRoot, library: library) {
             case .ready:
@@ -164,6 +182,59 @@ final class AppModel {
         } catch {
             alert = error.localizedDescription
             return nil
+        }
+    }
+
+    // MARK: Deleting footage (specs/10-undo-and-delete.md)
+
+    /// Footage waiting for "Move to the Trash?" (shown by the window).
+    var deleteRequest: DeleteRequest?
+
+    /// Ask before deleting: how much, and anything that stops it.
+    func askDelete(_ clipIDs: [String], then done: @escaping () -> Void = {}) async {
+        do {
+            let plan = try await engine.call("inbox.delete_plan", ["clip_ids": clipIDs], as: DeletePlan.self)
+            let videos = Set(plan.usedInVideos.values.flatMap { $0 }).sorted()
+            if !videos.isEmpty {
+                alert = "This footage is used in \(videos.joined(separator: ", ")). Take it out of the video first."
+            } else if !plan.offline.isEmpty {
+                alert = "Connect the drive with this footage first, so it can go to the Trash:\n" + plan.offline.joined(separator: "\n")
+            } else {
+                deleteRequest = DeleteRequest(clipIDs: clipIDs, plan: plan, done: done)
+            }
+        } catch {
+            alert = error.localizedDescription
+        }
+    }
+
+    func confirmDelete(_ r: DeleteRequest) async {
+        if await perform("inbox.delete", ["clip_ids": r.clipIDs], as: DeleteResult.self) != nil {
+            r.done()
+        }
+    }
+
+    // MARK: Undo (specs/10-undo-and-delete.md)
+
+    /// Put an engine step on the undo list. Undoing it puts its reverse on
+    /// the redo list straight away (under a name the app picks), so Undo and
+    /// Redo keep working while the engine is still busy with it.
+    private func registerUndo(step: String, label: String) {
+        guard let um = undoManager else { return }
+        um.registerUndo(withTarget: self) { m in
+            let reverse = "app-\(UUID().uuidString)"
+            m.registerUndo(step: reverse, label: label)
+            Task { await m.applyUndo(step: step, recordAs: reverse) }
+        }
+        um.setActionName(label)
+    }
+
+    private func applyUndo(step: String, recordAs: String) async {
+        do {
+            try await engine.run("undo.apply", ["step": step, "record_as": recordAs])
+            await changed()
+        } catch {
+            alert = error.localizedDescription
+            undoManager?.removeAllActions()  // what's left on the list may no longer fit
         }
     }
 

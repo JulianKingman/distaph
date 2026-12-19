@@ -343,3 +343,46 @@ def copies_keep_all(conn, clip_id: str) -> None:
     if conn.execute("UPDATE file SET keep_copy = 1 WHERE clip_id = ? AND status = 'present'",
                     (clip_id,)).rowcount == 0:
         raise InboxError(f"unknown clip {clip_id}")
+
+
+# ------------------------------------------------------------------ deleting
+
+def delete_plan(conn, clip_ids: list[str]) -> dict:
+    """What deleting these clips would do, for the question the app asks
+    first: how many files, how much space, and anything that stops it."""
+    _require_clips(conn, clip_ids)
+    files, used, offline = [], {}, []
+    for cid in clip_ids:
+        v = _videos_using(conn, cid)
+        if v:
+            used[cid] = v
+        for r in conn.execute("SELECT path, size_bytes FROM file WHERE clip_id = ? "
+                              "AND status = 'present'", (cid,)):
+            (files if os.path.exists(r["path"]) else offline).append(dict(r))
+    return {"clips": len(clip_ids), "files": len(files),
+            "bytes": sum(f["size_bytes"] or 0 for f in files),
+            "used_in_videos": used, "offline": [f["path"] for f in offline]}
+
+
+def delete_clips(conn, clip_ids: list[str]) -> dict:
+    """Move the clips' files to the Trash and take the clips out of the
+    library. Their records (transcript, captions, projects) stay, marked
+    removed, so undo is instant and a re-scan doesn't bring them back as new."""
+    plan = delete_plan(conn, clip_ids)
+    if plan["used_in_videos"]:
+        names = sorted({v for vs in plan["used_in_videos"].values() for v in vs})
+        raise InboxError("can't delete footage that's used in a video. Take it out of "
+                         f"{', '.join(names)} first.")
+    if plan["offline"]:
+        raise InboxError("connect the drive with this footage first, so it can go to "
+                         "the Trash: " + ", ".join(plan["offline"]))
+    files = [r["path"] for cid in clip_ids for r in conn.execute(
+        "SELECT path FROM file WHERE clip_id = ? AND status = 'present'", (cid,))]
+    now = now_iso()
+    for p in files:
+        move_to_trash(p)
+        conn.execute("UPDATE file SET status = 'trashed' WHERE path = ?", (p,))
+    with transaction(conn):
+        conn.executemany("UPDATE clip SET removed_at = ? WHERE id = ?",
+                         [(now, c) for c in clip_ids])
+    return {"deleted": len(clip_ids), "trashed": files}
