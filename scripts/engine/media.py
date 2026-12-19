@@ -208,3 +208,93 @@ def dates_in_text(text: str) -> list[str]:
             if iso not in found:
                 found.append(iso)
     return found
+
+
+# ------------------------------------------------- looking and listening
+# For AI assistants (specs/11-mcp-server.md): a frame, a grid of frames, and
+# how loud a clip is through time. Pictures are kept small so they don't
+# fill an assistant's memory.
+
+LOOK_WIDTH = 640
+GRID_CELL_WIDTH = 320
+GRID_COLUMNS = 4
+
+
+def frame_jpeg(path: Path, t: float, width: int = LOOK_WIDTH) -> bytes:
+    """One frame at exactly t seconds, as JPEG bytes."""
+    out = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1",
+         "-vf", f"scale={width}:-2:out_range=full,format=yuvj420p",
+         "-q:v", "4", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+        capture_output=True)
+    if out.returncode != 0 or not out.stdout:
+        raise RuntimeError(f"couldn't read a frame at {t:g}s: "
+                           f"{out.stderr.decode(errors='replace').strip()[-300:] or 'no picture there'}")
+    return out.stdout
+
+
+def grid_times(start: float, end: float, n: int) -> list[float]:
+    """The middle of each of n equal slices of start..end."""
+    span = end - start
+    return [round(start + span * (i + 0.5) / n, 3) for i in range(n)]
+
+
+def frame_grid_jpeg(path: Path, times: list[float]) -> bytes:
+    """Frames at the given times laid out left to right, top to bottom, in
+    rows of GRID_COLUMNS, as one JPEG."""
+    import tempfile
+    cols = min(GRID_COLUMNS, len(times))
+    rows = -(-len(times) // cols)
+    with tempfile.TemporaryDirectory(prefix="distaph-grid-") as work:
+        for i, t in enumerate(times):
+            Path(f"{work}/f{i:02d}.jpg").write_bytes(frame_jpeg(path, t, GRID_CELL_WIDTH))
+        out = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", f"{work}/f%02d.jpg",
+             "-vf", f"tile={cols}x{rows}:padding=4:color=black", "-frames:v", "1",
+             "-q:v", "4", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+            capture_output=True)
+    if out.returncode != 0 or not out.stdout:
+        raise RuntimeError(f"couldn't lay out the frames: "
+                           f"{out.stderr.decode(errors='replace').strip()[-300:]}")
+    return out.stdout
+
+
+SILENCE_DB = -35.0      # quieter than this counts as quiet
+SILENCE_MIN_S = 0.4     # for at least this long
+MAX_LEVELS = 600        # loudness readings per answer, at most
+
+_LEVEL_RE = re.compile(r"pts_time:([\d.]+)\s*\nlavfi\.astats\.Overall\.RMS_level=(\S+)")
+_SILENCE_START_RE = re.compile(r"silence_start: (-?[\d.]+)")
+_SILENCE_END_RE = re.compile(r"silence_end: ([\d.]+)")
+
+
+def sound_levels(path: Path, start: float, end: float, step: float) -> dict:
+    """How loud start..end is, one reading (average loudness, in dB below
+    full scale) every `step` seconds, and the quiet stretches in it. One
+    ffmpeg run; times are seconds into the clip."""
+    rate = 8000
+    af = (f"aresample={rate},silencedetect=noise={SILENCE_DB}dB:d={SILENCE_MIN_S},"
+          f"asetnsamples=n={max(1, round(step * rate))}:p=0,"
+          "astats=metadata=1:reset=1:measure_overall=RMS_level:measure_perchannel=none,"
+          "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-")
+    out = subprocess.run(
+        ["ffmpeg", "-v", "info", "-nostats", "-ss", str(start), "-t", str(end - start),
+         "-i", str(path), "-vn", "-af", af, "-f", "null", "-"],
+        capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(f"couldn't measure the sound: {out.stderr.strip()[-300:]}")
+    if "Output file does not contain any stream" in out.stderr or "matches no streams" in out.stderr:
+        raise RuntimeError("this clip has no sound")
+    levels = []
+    for t, db in _LEVEL_RE.findall(out.stdout):
+        value = float(db) if db not in ("-inf", "inf", "nan") else None
+        levels.append({"t": round(start + float(t), 2),
+                       "db": round(max(value, -90.0), 1) if value is not None else -90.0})
+    quiet = []
+    starts = [float(s) for s in _SILENCE_START_RE.findall(out.stderr)]
+    ends = [float(e) for e in _SILENCE_END_RE.findall(out.stderr)]
+    for i, s in enumerate(starts):
+        e = ends[i] if i < len(ends) else end - start  # quiet to the end
+        quiet.append({"from": round(start + max(s, 0.0), 2), "to": round(start + e, 2)})
+    return {"from": start, "to": end, "step_s": step, "quiet_below_db": SILENCE_DB,
+            "levels": levels, "quiet": quiet}

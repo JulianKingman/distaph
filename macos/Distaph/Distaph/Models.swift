@@ -386,6 +386,29 @@ struct ClaudeInfo: Decodable {
     let problem: String?
 }
 
+/// AI assistants and the library (specs/11-mcp-server.md).
+struct AssistantsInfo: Decodable {
+    let enabled: Bool
+    let command: String?
+    let problem: String?
+    let clients: [AssistantClient]
+    let sessions: [AssistantSession]
+}
+
+struct AssistantClient: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let installed: Bool
+    let connected: Bool
+    let note: String?
+}
+
+struct AssistantSession: Decodable, Hashable {
+    let pid: Int
+    let started: String
+    let client: String?
+}
+
 struct DropPlan: Decodable {
     let scan: [String]
     let newSources: [String]

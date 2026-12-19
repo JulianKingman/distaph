@@ -1,0 +1,39 @@
+#!/usr/bin/env -S uv run --script --quiet
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["mcp>=2.4,<3", "sentence-transformers"]
+# ///
+"""mcp — Distaph's MCP server, for AI assistants (specs/11-mcp-server.md).
+
+An assistant (Claude Code, Codex, Claude Desktop, …) starts this and talks to
+it over stdin/stdout. Connect one from Distaph › Settings › Assistants, or
+point it at `distaph mcp`. It works on the library the app last opened, and
+only while that library has assistants switched on.
+
+Usage: scripts/mcp [--config PATH] [--db PATH]
+"""
+
+import argparse
+import logging
+import os
+import sys
+
+from engine import assistants, mcp_server
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--config")
+    ap.add_argument("--db")
+    a = ap.parse_args()
+    # stdout carries the conversation with the assistant; anything else goes
+    # to stderr, which assistants keep as the server's log.
+    logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+    # Started with a bare PATH, ffmpeg (and uv, for processing jobs) wouldn't
+    # be found.
+    os.environ["PATH"] = os.pathsep.join(assistants.EXTRA_PATH + [os.environ.get("PATH", "")])
+    mcp_server.serve(a.config, a.db)
+
+
+if __name__ == "__main__":
+    main()

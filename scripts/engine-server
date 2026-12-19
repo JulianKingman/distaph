@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 from common import (OldLibraryError, commit_library, load_config, open_db,
                     resolve_path, sources)
-from engine import inbox, jobs, library, projects, search, settings, undo, videos
+from engine import assistants, inbox, jobs, library, projects, search, settings, undo, videos
 
 SAVE_AFTER_IDLE_S = 4.0
 EXPECTED = (ValueError, KeyError, RuntimeError, inbox.InboxError,
@@ -247,6 +247,19 @@ class Server:
             return settings.models(cfg)
         if cmd == "settings.claude":
             return settings.claude_status()
+        if cmd == "assistants.status":
+            return assistants.status(cfg)
+        if cmd == "assistants.set_enabled":
+            assistants.set_enabled(cfg, bool(a["enabled"]))
+            self.reload_config()
+            self.changed("assistants " + ("on" if a["enabled"] else "off"))
+            return assistants.status(self.cfg)
+        if cmd == "assistants.connect":
+            assistants.connect(a["client"])
+            return assistants.status(cfg)
+        if cmd == "assistants.disconnect":
+            assistants.disconnect(a["client"])
+            return assistants.status(cfg)
         if cmd == "settings.paths":
             return {"library": cfg["_root"], "config": cfg["_path"],
                     "db": str(resolve_path(cfg, cfg["db"]["path"]))}

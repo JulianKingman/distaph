@@ -119,7 +119,7 @@ the whole archive. The design lives in [`specs/`](specs/).
 ## Development
 
 ```sh
-uv run --python 3.13 --with pytest pytest tests/
+uv run --python 3.13 --with pytest --with "mcp>=2.4,<3" pytest tests/
 ```
 
 Tests use tiny synthetic clips generated with ffmpeg and stub models, so they

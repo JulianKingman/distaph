@@ -1,4 +1,4 @@
-// Settings: footage sources, local models, Claude, and the library itself.
+// Settings: footage sources, local models, Claude, AI assistants, and the library itself.
 
 import SwiftUI
 
@@ -6,6 +6,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var models: [ModelInfo] = []
     @State private var claude: ClaudeInfo?
+    @State private var assistants: AssistantsInfo?
+    @State private var assistantsBusy = false
     @State private var confirmRemove: Source?
     @State private var renaming: Source?
     @State private var newName = ""
@@ -80,6 +82,8 @@ struct SettingsView: View {
                 }
             }
 
+            assistantsSection
+
             Section {
                 LabeledContent("Library", value: model.library.path)
                 HStack {
@@ -131,6 +135,74 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
+    private var assistantsSection: some View {
+        Section {
+            if let a = assistants {
+                Toggle("Let AI assistants use this library", isOn: Binding(
+                    get: { a.enabled },
+                    set: { on in Task { await assistantsCall("assistants.set_enabled", ["enabled": on]) } }))
+                    .disabled(assistantsBusy)
+                if a.enabled, let problem = a.problem {
+                    Label(problem, systemImage: "exclamationmark.triangle").font(.caption)
+                } else if a.enabled, let command = a.command {
+                    ForEach(a.clients.filter(\.installed)) { c in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(c.name)
+                                if let note = c.note, c.connected || note.hasPrefix("Couldn") {
+                                    Text(note).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if c.connected {
+                                Label("Connected", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                                Button("Disconnect") { Task { await assistantsCall("assistants.disconnect", ["client": c.id]) } }
+                                    .disabled(assistantsBusy)
+                            } else {
+                                Button("Connect") { Task { await assistantsCall("assistants.connect", ["client": c.id]) } }
+                                    .disabled(assistantsBusy)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Another assistant").font(.callout)
+                        Text("Add an MCP server to its settings that runs this command:")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Text(command).font(.caption.monospaced()).textSelection(.enabled)
+                                .lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(command, forType: .string)
+                            }.controlSize(.small)
+                        }
+                    }
+                    if a.sessions.isEmpty {
+                        Text("No assistant is using the library right now.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        let names = a.sessions.map { $0.client ?? "An assistant" }
+                        Label("In use now: " + names.joined(separator: ", "), systemImage: "dot.radiowaves.left.and.right")
+                            .font(.caption)
+                    }
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        } header: {
+            Text("Assistants")
+        } footer: {
+            Text("Assistants such as Claude Code and Codex can search your library, read transcripts and look at frames from your footage. Turned off, they get nothing. They never move, rename or delete footage.")
+        }
+    }
+
+    private func assistantsCall(_ cmd: String, _ args: [String: Any]) async {
+        assistantsBusy = true
+        defer { assistantsBusy = false }
+        if let r = await model.perform(cmd, args, as: AssistantsInfo.self) { assistants = r }
+    }
+
+    @ViewBuilder
     private func modelState(_ m: ModelInfo) -> some View {
         let kind = m.repo.map { "download-" + $0.replacingOccurrences(of: "/", with: "--") }
         if let kind, let job = model.jobs[kind], !job.finished {
@@ -163,6 +235,7 @@ struct SettingsView: View {
         do {
             models = try await model.engine.call("settings.models", as: [ModelInfo].self)
             if claude == nil { claude = try await model.engine.call("settings.claude", as: ClaudeInfo.self) }
+            if assistants == nil { assistants = try await model.engine.call("assistants.status", as: AssistantsInfo.self) }
         } catch { model.alert = error.localizedDescription }
     }
 

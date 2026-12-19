@@ -5,6 +5,7 @@ main way in; this is for scripting, Claude, and when you'd rather type.
   distaph init [PATH]     create a library (default ~/Distaph) and remember it
   distaph where           print the library folder in use
   distaph claude [TEXT]   open Claude Code in your library, with the Distaph skill
+  distaph mcp             the MCP server AI assistants start (Settings › Assistants)
   distaph <command> ...   run a script: process, scan, search, video, build,
                           validate, transcribe, caption, summarize, suggest, dupes,
                           thumbs, embed, export-facts, import-facts,
@@ -33,7 +34,10 @@ def child_env(library: Path) -> dict:
     env = dict(os.environ)
     env["DISTAPH_LIBRARY"] = str(library)
     env["DISTAPH_HOME"] = str(APP_ROOT)
-    env["PATH"] = f"{APP_ROOT / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    # Started by an app or an AI assistant, PATH can be bare; uv and ffmpeg
+    # live in these usual places.
+    extra = [APP_ROOT / "bin", Path.home() / ".local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+    env["PATH"] = os.pathsep.join([*map(str, extra), env.get("PATH", "")])
     return env
 
 
