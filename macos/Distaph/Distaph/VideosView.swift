@@ -176,13 +176,25 @@ struct VideoEditor: View {
     }
 }
 
-struct MomentCard: View {
+struct MomentCard<Item: MomentDisplay>: View {
     @Environment(AppModel.self) private var model
-    let item: VideoItem
+    let item: Item
     /// Play the clip from this time (the hovered point, else the moment's start).
     let play: (Double) -> Void
     let remove: () -> Void
+    var removeHelp = "Take out of the video"
+    /// Shown under the moment's details (e.g. a narrative moment's role).
+    var extra: AnyView? = nil
     @State private var hoverTime: Double?
+
+    init(item: Item, play: @escaping (Double) -> Void, remove: @escaping () -> Void,
+         removeHelp: String = "Take out of the video", extra: AnyView? = nil) {
+        self.item = item
+        self.play = play
+        self.remove = remove
+        self.removeHelp = removeHelp
+        self.extra = extra
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -205,11 +217,15 @@ struct MomentCard: View {
                 Text([Fmt.day(item.captureDate), item.sourceName, "\(Fmt.timecode(item.tIn))–\(Fmt.timecode(item.tOut))"]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary)
+                if let extra { extra }
             }
             Spacer()
-            Button(action: remove) { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("Take out of the video")
+            Button(action: remove) { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help(removeHelp)
         }
         .padding(.vertical, 4)
+        .contextMenu {
+            AddToNarrativeMenu(items: { [item.engineRef] }) { Text("Add to Narrative") }
+        }
     }
 }
 

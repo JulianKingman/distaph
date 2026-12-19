@@ -35,6 +35,7 @@ struct MainView: View {
                 switch model.section {
                 case .inbox: InboxView()
                 case .library: LibraryView()
+                case .narratives: NarrativesView()
                 case .videos: VideosView()
                 case .projects: ProjectsView()
                 case .settings: SettingsView()

@@ -1,6 +1,6 @@
 # 12 — Narratives and stories
 
-Status: approved 2026-12-19. Step 1 built (see Build order).
+Status: approved 2026-12-19. Steps 1–2 built (see Build order).
 
 ## Three layers
 
@@ -334,7 +334,12 @@ server's shared undo (step 2 of `11-mcp-server.md`).
    commands with undo, `facts/` backup (now including project suggestions),
    editorial notes moved into the database (with `distaph notes` for the
    in-app Claude), tests.
-2. Narratives page and Add to Narrative.
+2. **Built 2026-12-19:** Narratives page (suggested, kept and dismissed;
+   meaning; moments in filming order with their roles; "does the meaning
+   still hold?" after marking a turn) and Add to Narrative from the
+   Library's transcript, pictures and marked stretches, and from video
+   cards. Suggestions show in the Inbox with step 6, when they can first
+   arrive.
 3. Stories page: beats, connections, said/seen, gaps, Add to Story; the To
    Record list.
 4. Make Video from a story, with chapters and Copy Chapters (after the Resolve

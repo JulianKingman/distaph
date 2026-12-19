@@ -223,6 +223,7 @@ struct ClipDetailView: View {
                                     .buttonStyle(.plain)
                                     .contextMenu {
                                         AddToVideoMenu(items: { [s.id] }) { Text("Add to Video") }
+                                        AddToNarrativeMenu(items: { [s.id] }) { Text("Add to Narrative") }
                                     }
                                     .id(s.id)
                                     .listRowBackground(playing ? Color.accentColor.opacity(0.12) : nil)
@@ -245,6 +246,11 @@ struct ClipDetailView: View {
                                         }
                                         .buttonStyle(.borderless)
                                         .help("Add the few seconds around this picture to a video")
+                                        AddToNarrativeMenu(items: { [k.id] }) {
+                                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("Add the few seconds around this picture to a narrative")
                                     }
                                 }
                             }
@@ -299,12 +305,16 @@ struct ClipDetailView: View {
                     Text("\(Fmt.timecode(i))–\(markOut.map(Fmt.timecode) ?? "…")").monospacedDigit()
                 }.buttonStyle(.link).help("Play from the start mark")
             } else {
-                Text("Mark a stretch to use it in a video").foregroundStyle(.secondary)
+                Text("Mark a stretch to use it in a video or narrative").foregroundStyle(.secondary)
             }
             Spacer()
             AddToVideoMenu(items: {
                 [["clip_id": c.id, "t_in": markIn ?? 0, "t_out": markOut ?? 0] as [String: Any]]
             }) { Text("Add to Video") }
+            .disabled(markIn == nil || markOut == nil)
+            AddToNarrativeMenu(items: {
+                [["clip_id": c.id, "t_in": markIn ?? 0, "t_out": markOut ?? 0] as [String: Any]]
+            }) { Text("Add to Narrative") }
             .disabled(markIn == nil || markOut == nil)
         }
         .font(.callout)

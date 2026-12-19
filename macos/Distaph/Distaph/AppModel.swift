@@ -15,12 +15,13 @@ enum Phase: Equatable {
 }
 
 enum AppSection: String, Hashable, CaseIterable, Identifiable {
-    case inbox, library, videos, projects, settings
+    case inbox, library, narratives, videos, projects, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .inbox: "Inbox"
         case .library: "Library"
+        case .narratives: "Narratives"
         case .videos: "Videos"
         case .projects: "Projects"
         case .settings: "Settings"
@@ -30,6 +31,7 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .inbox: "tray"
         case .library: "square.grid.2x2"
+        case .narratives: "point.3.connected.trianglepath.dotted"
         case .videos: "film.stack"
         case .projects: "folder"
         case .settings: "gearshape"

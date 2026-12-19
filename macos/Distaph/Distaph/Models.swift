@@ -301,9 +301,36 @@ struct Video: Decodable {
     let items: [VideoItem]
 }
 
+/// What a moment card shows: something said or a stretch of picture, and its
+/// clip (engine/moments.py describes them the same way everywhere).
+protocol MomentDisplay {
+    var note: String? { get }
+    var segmentId: String? { get }
+    var tIn: Double { get }
+    var tOut: Double { get }
+    var text: String? { get }
+    var clipId: String { get }
+    var sourceName: String? { get }
+    var captureDate: String? { get }
+    var path: String { get }
+    var visualSummary: String? { get }
+    var clipDurationS: Double? { get }
+    var thumb: String? { get }
+    var available: Bool { get }
+    var shot: String? { get }
+}
+
+extension MomentDisplay {
+    /// How the engine takes it back (videos.normalize).
+    var engineRef: [String: Any] {
+        segmentId.map { ["segment_id": $0] } ?? ["clip_id": clipId, "t_in": tIn, "t_out": tOut]
+    }
+    var title: String { text ?? shot ?? sourceName ?? "" }
+}
+
 /// One moment: something said (segmentId) or a stretch of picture (clipId +
 /// tIn/tOut, from a described frame or picked by hand).
-struct VideoItem: Decodable, Identifiable, Hashable {
+struct VideoItem: Decodable, Identifiable, Hashable, MomentDisplay {
     let idx: Int
     let note: String?
     let kind: String          // "speech" | "picture"
@@ -330,6 +357,89 @@ struct VideoItem: Decodable, Identifiable, Hashable {
         if let note { d["note"] = note }
         return d
     }
+}
+
+// MARK: Narratives and stories (specs/12-stories.md)
+
+struct NarrativeSummary: Decodable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let meaning: String?
+    let status: String        // "suggested" | "kept" | "dismissed"
+    let reason: String?
+    let suggestedBy: String?
+    let moments: Int
+    let turns: Int
+    let stories: Int
+}
+
+struct Narrative: Decodable {
+    let id: String
+    let title: String
+    let meaning: String?
+    let status: String
+    let reason: String?
+    let suggestedBy: String?
+    let moments: [NarrativeMoment]
+    let stories: [StoryRef]
+}
+
+struct StoryRef: Decodable, Identifiable, Hashable {
+    let id: String
+    let title: String
+}
+
+/// A moment that is evidence for a narrative, with its role.
+struct NarrativeMoment: Decodable, Identifiable, Hashable, MomentDisplay {
+    let n: Int
+    let role: String          // "event" | "turn" | "reflection"
+    let note: String?
+    let kind: String
+    let segmentId: String?
+    let tIn: Double
+    let tOut: Double
+    let text: String?
+    let clipId: String
+    let sourceName: String?
+    let captureDate: String?
+    let path: String
+    let visualSummary: String?
+    let clipDurationS: Double?
+    let thumb: String?
+    let available: Bool
+    let shot: String?
+    var id: Int { n }
+}
+
+enum MomentRole: String, CaseIterable, Identifiable {
+    case event, turn, reflection
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .event: "Event"
+        case .turn: "Turn"
+        case .reflection: "Reflection"
+        }
+    }
+    var help: String {
+        switch self {
+        case .event: "Something that happened"
+        case .turn: "Where the meaning shifts"
+        case .reflection: "Saying what it meant"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .event: "circle.fill"
+        case .turn: "arrow.turn.up.right"
+        case .reflection: "text.bubble"
+        }
+    }
+}
+
+struct Created: Decodable {
+    let id: String
+    let title: String
 }
 
 struct CreatedVideo: Decodable {
