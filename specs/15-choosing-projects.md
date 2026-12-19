@@ -80,7 +80,9 @@ destructive one off to the left:
 
 - **File** (main button, right): files every clip in the shoot into every
   project in the field, making new ones first. Disabled while the field is
-  empty. **⌘Return** in the field does the same.
+  empty. **Return** in the field does the same when nothing is typed and
+  no row in the list is highlighted (⌘Return always does); while that's
+  the case the button shows a ↩ mark, so it's clear what Return will do.
 - **No Project** beside it, unchanged.
 - **Trash** at the far left, unchanged.
 - **Choose Projects…** and its sheet go away.

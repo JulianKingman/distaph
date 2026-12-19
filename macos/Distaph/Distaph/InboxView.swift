@@ -111,6 +111,7 @@ struct ShootCard: View {
     @Binding var preview: PreviewClip?
     @State private var picks: [ProjectPick] = []
     @State private var seeded = false
+    @State private var returnFiles = false
     @State private var working = false
     @State private var hovered: (id: String, t: Double)?
 
@@ -164,7 +165,8 @@ struct ShootCard: View {
             HStack(alignment: .top, spacing: 10) {
                 Text("Projects").foregroundStyle(.secondary).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 6) {
-                    ProjectField(picks: $picks) { if !picks.isEmpty, !working { Task { await file() } } }
+                    ProjectField(picks: $picks, onCommit: { if !picks.isEmpty, !working { Task { await file() } } },
+                                 commitReady: $returnFiles)
                     let chosen = Set(picks.map(\.id))
                     let rest = suggestions.filter { !chosen.contains($0.id) }
                     if !rest.isEmpty {
@@ -183,10 +185,16 @@ struct ShootCard: View {
                 Button("No Project") { Task { await noProject() } }
                     .disabled(working)
                     .help("None of the projects fit: take it out of the Inbox without filing it")
-                Button("File") { Task { await file() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(picks.isEmpty || working)
-                    .help("File \(shoot.clips.count == 1 ? "this clip" : "these \(shoot.clips.count) clips") in the projects above (⌘Return)")
+                Button { Task { await file() } } label: {
+                    HStack(spacing: 5) {
+                        Text("File")
+                        // Return in the project field files: say so on the button.
+                        if returnFiles && !picks.isEmpty { Image(systemName: "return") }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(picks.isEmpty || working)
+                .help("File \(shoot.clips.count == 1 ? "this clip" : "these \(shoot.clips.count) clips") in the projects above (Return in the field)")
             }
         }
         .onAppear {

@@ -72,8 +72,10 @@ extension AppModel {
 struct ProjectField: View {
     @Environment(AppModel.self) private var model
     @Binding var picks: [ProjectPick]
-    /// ⌘Return in the field (the Inbox files with it).
+    /// Return with nothing typed (or ⌘Return): the Inbox files with it.
     var onCommit: (() -> Void)?
+    /// True while Return would call onCommit, so the button can show it.
+    var commitReady: Binding<Bool> = .constant(false)
     @State private var text = ""
     @State private var editing = false
     @State private var focusRequest = 0
@@ -114,6 +116,8 @@ struct ProjectField: View {
         return rows
     }
 
+    private var wouldCommit: Bool { onCommit != nil && editing && query.isEmpty && highlighted == nil }
+
     private var showList: Bool { (editing || hoveringList) && !listHidden && !rows.isEmpty }
 
     var body: some View {
@@ -139,6 +143,7 @@ struct ProjectField: View {
             highlighted = query.isEmpty ? nil : 0
         }
         .onChange(of: editing) { if editing { listHidden = false } }
+        .onChange(of: wouldCommit, initial: true) { commitReady.wrappedValue = wouldCommit }
     }
 
     private func tag(_ p: ProjectPick) -> some View {
@@ -148,11 +153,12 @@ struct ProjectField: View {
             Button { picks.removeAll { $0.id == p.id } } label: {
                 Image(systemName: "xmark").font(.caption2.bold())
             }
-            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .buttonStyle(.plain).foregroundStyle(.white.opacity(0.85))
             .help("Remove")
         }
+        .foregroundStyle(.white)
         .padding(.horizontal, 7).padding(.vertical, 3)
-        .background(Color.accentColor.opacity(0.18), in: Capsule())
+        .background(Color.accentColor, in: Capsule())
         .help(p.isNew ? "A new project" : "")
     }
 
@@ -233,6 +239,7 @@ struct ProjectField: View {
             return true
         case .enter:
             if !listHidden, let h = highlighted, h < rows.count { add(rows[h]) }
+            else if query.isEmpty { onCommit?() }
             return true
         case .commandEnter:
             onCommit?()
