@@ -43,6 +43,11 @@ edit-time operations in Resolve, never on the originals.
 
 ## Reading the library
 
+`distaph search` and `distaph video` work through the open app's engine
+(specs/13-one-engine.md): your changes show in the app straight away and
+can be undone there. If they say "Distaph isn't open", say so; don't work
+around it.
+
 - `distaph search "query" [--level segment|keyframe|visual_summary] [--project
   slug ...] [--after ISO] [--before ISO] [--clip id ...] [--k N]` — filter
   before rank: scope by project/date whenever the request implies one. A

@@ -47,8 +47,9 @@ def test_explicit_clip_reembeds_without_duplicates(env):
     assert counts == []  # delete-then-insert, never accumulate
 
 
-def test_search_returns_ids_ranked_by_relevance(env):
+def test_search_returns_ids_ranked_by_relevance(env, engine):
     pipeline(env)
+    engine()
     r = run("search", env, "second")
     assert r["level"] == "segment" and r["candidates"] == 2
     top = r["results"][0]
@@ -58,15 +59,17 @@ def test_search_returns_ids_ranked_by_relevance(env):
     assert top["score"] > r["results"][1]["score"]
 
 
-def test_search_keyframe_level(env):
+def test_search_keyframe_level(env, engine):
     pipeline(env)
+    engine()
     r = run("search", env, "caption frame", "--level", "keyframe")
     assert r["results"][0]["id"].startswith("kf_")
     assert "t_in" in r["results"][0]
 
 
-def test_search_filters_before_ranking(env):
+def test_search_filters_before_ranking(env, engine):
     pipeline(env)
+    engine()
     canonical = rows(env, "SELECT id FROM clip WHERE is_canonical_audio = 1")[0]["id"]
     other = rows(env, "SELECT id FROM clip WHERE is_canonical_audio = 0")[0]["id"]
 
@@ -89,9 +92,16 @@ def test_search_filters_before_ranking(env):
     assert project["candidates"] == 2  # both segments live on the tagged clip
 
 
-def test_search_unset_model_dies(env):
+def test_search_unset_model_dies(env, engine):
     pipeline(env)
     env.cfg.write_text(env.cfg.read_text().replace(
         'embedder = "stub-org/stub-embedder"', 'embedder = "TBD"'))
+    engine()
     r = run("search", env, "anything", expect_ok=False)
     assert r.returncode == 1 and "no search model set" in r.stderr
+
+
+def test_search_needs_distaph_open(env):
+    pipeline(env)
+    r = run("search", env, "second", expect_ok=False)
+    assert r.returncode == 1 and "Distaph isn't open" in r.stderr

@@ -1,5 +1,7 @@
 // The connection to Distaph's engine (scripts/engine-server): one long-running
-// process, JSON Lines in and out. Every change the app makes goes through it.
+// process, JSON Lines in and out. It is the only engine: assistants and the
+// command line reach it through its socket, and it tells the app when they
+// change something (specs/13-one-engine.md).
 
 import Foundation
 
@@ -29,6 +31,10 @@ final class Engine {
     /// Called when a change can be undone: the engine's name for the undo
     /// step, and what Edit › Undo should call it.
     var onUndoable: ((String, String) -> Void)?
+    /// Called when an assistant or the command line changed the library
+    /// through the engine (specs/13-one-engine.md), after any undo step it
+    /// made has been passed to onUndoable.
+    var onChangedElsewhere: (() -> Void)?
 
     static let decoder: JSONDecoder = {
         let d = JSONDecoder()
@@ -126,6 +132,14 @@ final class Engine {
     private func handleLine(_ line: Data) {
         guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
         if let event = obj["event"] as? String {
+            if event == "changed" {
+                if let u = obj["undo"] as? [String: Any], let step = u["step"] as? String,
+                   let label = u["label"] as? String {
+                    onUndoable?(step, label)
+                }
+                onChangedElsewhere?()
+                return
+            }
             switch event {
             case "ready":
                 startContinuation?.resume(returning: .ready)

@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script --quiet
-# /// script
-# requires-python = ">=3.12"
-# dependencies = ["sentence-transformers"]
-# ///
+#!/usr/bin/env python3
 """search — filter-before-rank retrieval; returns IDs, never conjured text.
 
 Per specs/05-retrieval.md: scope candidates by metadata FIRST (project, date
@@ -11,9 +7,12 @@ embedding. Results are segment/keyframe/clip IDs plus a human-readable echo —
 the DB remains the authority for what any ID resolves to. A project includes
 the projects inside it.
 
+It asks the open app's engine (specs/13-one-engine.md), so Distaph must be
+open.
+
 Usage: scripts/search "query text" [--level segment|keyframe|visual_summary]
                       [--k N] [--after ISO] [--before ISO] [--clip ID ...]
-                      [--project SLUG ...] [--config PATH] [--db PATH]
+                      [--project SLUG ...] [--config PATH]
 """
 
 import argparse
@@ -22,32 +21,34 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import die, load_config, open_db
-from engine.search import LEVEL_SQL, search
+from common import die, load_config
+from engine import rpc
+
+LEVELS = ["segment", "keyframe", "visual_summary"]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("query")
-    ap.add_argument("--level", choices=list(LEVEL_SQL), default="segment")
+    ap.add_argument("--level", choices=LEVELS, default="segment")
     ap.add_argument("--k", type=int, default=12)
     ap.add_argument("--after", help="capture_date lower bound (ISO)")
     ap.add_argument("--before", help="capture_date upper bound (ISO)")
     ap.add_argument("--clip", action="append", default=[])
     ap.add_argument("--project", action="append", default=[])
     ap.add_argument("--config")
-    ap.add_argument("--db")
     ap.add_argument("--json", action="store_true",
                     help="accepted for CLI consistency; output is always JSON")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    conn = open_db(cfg, args.db)
     try:
-        out = search(conn, cfg, args.query, level=args.level, k=args.k,
-                     after=args.after, before=args.before,
-                     clips=args.clip, projects=args.project)
-    except RuntimeError as e:
+        out = rpc.call(cfg, "search", {
+            "query": args.query, "level": args.level, "k": args.k,
+            "after": args.after, "before": args.before,
+            "clips": args.clip or None, "projects": args.project or None},
+            origin=rpc.COMMAND_LINE, not_open=rpc.NOT_OPEN_CLI)
+    except (rpc.EngineUnavailable, rpc.EngineRefused) as e:
         die(str(e))
     print(json.dumps(out, indent=2, ensure_ascii=False))
 

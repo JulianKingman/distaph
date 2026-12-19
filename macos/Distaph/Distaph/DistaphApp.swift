@@ -6,13 +6,17 @@ import SwiftUI
 @main
 struct DistaphApp: App {
     @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         Window("Distaph", id: "main") {
             RootView()
                 .environment(model)
                 .frame(minWidth: 980, minHeight: 640)
-                .task { await model.start() }
+                .task {
+                    appDelegate.model = model
+                    await model.start()
+                }
         }
         .commands {
             CommandGroup(replacing: .newItem) {}
@@ -29,6 +33,35 @@ struct DistaphApp: App {
                 }
                 Button("Use a Different Library…") { model.phase = .needsLibrary }
             }
+        }
+    }
+}
+
+/// Quitting while processing runs asks whether to keep it going: it outlives
+/// the app, which isn't obvious (specs/13-one-engine.md §6).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.isProcessing else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Processing is still running."
+        alert.informativeText = "It can keep going after Distaph closes, and Distaph will pick it up again when you reopen it."
+        alert.addButton(withTitle: "Keep Processing")
+        alert.addButton(withTitle: "Stop Processing")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .terminateNow
+        case .alertSecondButtonReturn:
+            Task { @MainActor in
+                await model.stopProcessing()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        default:
+            return .terminateCancel
         }
     }
 }

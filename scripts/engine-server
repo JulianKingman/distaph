@@ -12,8 +12,16 @@ stdin, answers go out as JSON Lines on stdout.
   <- {"id": 1, "ok": true, "result": {...}}
   <- {"id": 2, "ok": false, "error": "a sentence a person can read"}
 
-Every change the app makes goes through here (or a job), so the app, the
-command line and Claude all see the same library. After a change, the
+It is the only engine (specs/13-one-engine.md). While it runs it also listens
+on a local socket (engine/rpc.py), where the MCP server and the command line
+send the same commands, each saying where it comes from ("from"). Their
+requests go through the same dispatch as the app's; when one changes
+something, the app is told on stdout:
+
+  <- {"event": "changed", "what": "...", "undo": {"step": "e3", "label": "Filing"}}
+
+Every change goes through here (or a job), so the app, the command line and
+assistants all see the same library. After a change, the
 library is written out as text and committed once things go quiet for a few
 seconds (and on exit), so a burst of Inbox clicks is one commit, not fifty.
 
@@ -24,6 +32,7 @@ import argparse
 import json
 import os
 import select
+import socket
 import sys
 import time
 import traceback
@@ -33,11 +42,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 from common import (OldLibraryError, commit_library, load_config, open_db,
                     resolve_path, sources)
-from engine import assistants, inbox, jobs, library, projects, search, settings, undo, videos
+from engine import (assistants, clips, inbox, jobs, library, notes, projects, rpc, search,
+                    settings, undo, videos)
 
 SAVE_AFTER_IDLE_S = 4.0
 EXPECTED = (ValueError, KeyError, RuntimeError, inbox.InboxError,
-            projects.ProjectError, videos.VideoError, undo.UndoError)
+            projects.ProjectError, videos.VideoError, undo.UndoError, clips.ClipError)
 
 # Commands that can be undone, with the name Edit › Undo shows for each
 # (specs/10-undo-and-delete.md).
@@ -96,6 +106,26 @@ class Server:
             return library.clips(c, cfg, **a)
         if cmd == "library.clip":
             return library.clip(c, cfg, a["id"])
+        if cmd == "library.overview":
+            return library.overview(c, cfg)
+        if cmd == "notes.get":
+            return notes.get(c)
+        if cmd == "processing.status":
+            return library.processing_status(c, cfg)
+
+        if cmd == "clips.transcript":
+            return clips.transcript(c, a["clip_id"], bool(a.get("words")),
+                                    a.get("start"), a.get("end"))
+        if cmd == "clips.keyframes":
+            return clips.keyframes(c, a["clip_id"])
+        if cmd == "clips.frame":
+            return clips.frame(c, a["clip_id"], float(a["at"]))
+        if cmd == "clips.frame_strip":
+            return clips.frame_strip(c, a["clip_id"], a.get("start"), a.get("end"),
+                                     int(a.get("frames", 8)))
+        if cmd == "clips.sound_levels":
+            return clips.sound_levels(c, a["clip_id"], a.get("start"), a.get("end"),
+                                      float(a.get("step", 0.5)))
         if cmd == "library.save":
             return self.save()
 
@@ -175,7 +205,8 @@ class Server:
         if cmd == "search":
             return search.search(c, cfg, a["query"], level=a.get("level", "segment"),
                                  k=a.get("k", 30), after=a.get("after"),
-                                 before=a.get("before"), projects=a.get("projects"))
+                                 before=a.get("before"), clips=a.get("clips"),
+                                 projects=a.get("projects"))
 
         if cmd == "videos.list":
             return videos.list_all(c)
@@ -292,43 +323,124 @@ class Server:
 
     # ------------------------------------------------------------ loop
 
-    def reply(self, msg: dict):
-        sys.stdout.write(json.dumps(msg, ensure_ascii=False, default=str) + "\n")
-        sys.stdout.flush()
+    def reply(self, msg: dict, to=None):
+        line = (json.dumps(msg, ensure_ascii=False, default=str) + "\n").encode()
+        if to is None:
+            sys.stdout.buffer.write(line)
+            sys.stdout.flush()
+            return
+        try:
+            to.setblocking(True)
+            to.sendall(line)
+        except OSError:
+            pass  # the asker went away; the work is done either way
+        finally:
+            to.setblocking(False)
+
+    def listen(self):
+        """Open the socket assistants and the command line use. A socket file
+        left by an engine that crashed is replaced; one that answers belongs
+        to another running engine for this library, which is refused."""
+        path = rpc.socket_path(self.cfg)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        if path.exists():
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                probe.connect(str(path))
+                raise RuntimeError("Distaph is already open for this library.")
+            except (ConnectionRefusedError, FileNotFoundError):
+                path.unlink(missing_ok=True)
+            finally:
+                probe.close()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            srv.bind(str(path))
+        finally:
+            os.umask(old)
+        srv.listen(8)
+        srv.setblocking(False)
+        self.sock_path, self.listener = path, srv
+
+    def close_listener(self):
+        self.listener.close()
+        self.sock_path.unlink(missing_ok=True)
 
     def serve(self):
         fd = sys.stdin.fileno()
         buf = b""
+        self.listen()
+        clients: dict[socket.socket, bytes] = {}
         self.reply({"event": "ready", "library": self.cfg["_root"]})
-        while True:
-            timeout = None
-            if self.dirty_since is not None:
-                timeout = max(0.0, self.dirty_since + SAVE_AFTER_IDLE_S - time.time())
-            ready, _, _ = select.select([fd], [], [], timeout)
-            if not ready:
-                self.save()
-                continue
-            chunk = os.read(fd, 1 << 16)
-            if not chunk:
-                break
-            buf += chunk
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                if line.strip():
-                    self.dispatch(line)
-        self.save()
+        try:
+            while True:
+                timeout = None
+                if self.dirty_since is not None:
+                    timeout = max(0.0, self.dirty_since + SAVE_AFTER_IDLE_S - time.time())
+                ready, _, _ = select.select([fd, self.listener, *clients], [], [], timeout)
+                if not ready:
+                    self.save()
+                    continue
+                if fd in ready:
+                    chunk = os.read(fd, 1 << 16)
+                    if not chunk:
+                        break  # the app closed: finish, save, stop
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if line.strip():
+                            self.dispatch(line)
+                if self.listener in ready:
+                    try:
+                        conn, _ = self.listener.accept()
+                        conn.setblocking(False)
+                        clients[conn] = b""
+                    except BlockingIOError:
+                        pass
+                for cl in [r for r in ready if r in clients]:
+                    try:
+                        chunk = cl.recv(1 << 16)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        del clients[cl]
+                        cl.close()
+                        continue
+                    clients[cl] += chunk
+                    while b"\n" in clients[cl]:
+                        line, clients[cl] = clients[cl].split(b"\n", 1)
+                        if line.strip():
+                            self.dispatch(line, client=cl)
+        finally:
+            # Anyone still waiting hears that Distaph closed (their socket shuts).
+            for cl in clients:
+                cl.close()
+            self.close_listener()
+            self.save()
 
-    def dispatch(self, line: bytes):
+    def dispatch(self, line: bytes, client=None):
         try:
             req = json.loads(line)
         except ValueError:
-            self.reply({"id": None, "ok": False, "error": "not JSON"})
+            self.reply({"id": None, "ok": False, "error": "not JSON"}, to=client)
             return
         rid = req.get("id")
         cmd = req.get("cmd", "")
+        origin = req.get("from") if client is not None else None
         undo.take(self.conn)
         common.TRASHED.clear()
+        changes_before = len(self.changes)
         try:
+            if client is not None:
+                if origin not in rpc.ORIGINS:
+                    raise ValueError("say where the request comes from (\"from\")")
+                if origin == rpc.ASSISTANT:
+                    self.reload_config()
+                    if not assistants.enabled(self.cfg):
+                        raise ValueError(assistants.OFF_MESSAGE)
             result = self.handle(cmd, req.get("args") or {})
             msg = {"id": rid, "ok": True, "result": result}
             step = {"label": UNDO_LABELS.get(cmd), "sql": undo.take(self.conn),
@@ -338,16 +450,23 @@ class Server:
                 self.next_step += 1
                 self.steps[name] = step
                 msg["undo"] = {"step": name, "label": step["label"]}
-            self.reply(msg)
+            self.reply(msg, to=client)
+            if client is not None and (msg.get("undo") or len(self.changes) > changes_before
+                                       or cmd in ("jobs.start", "jobs.stop")):
+                event = {"event": "changed", "what": "; ".join(self.changes[changes_before:])}
+                if msg.get("undo"):
+                    event["undo"] = msg["undo"]
+                self.reply(event)
         except EXPECTED as e:
             msg = e.args[0] if e.args else str(e)
-            self.reply({"id": rid, "ok": False, "error": str(msg)})
+            self.reply({"id": rid, "ok": False, "error": str(msg)}, to=client)
         except SystemExit as e:
-            self.reply({"id": rid, "ok": False, "error": f"stopped: {e}"})
+            self.reply({"id": rid, "ok": False, "error": f"stopped: {e}"}, to=client)
         except Exception as e:  # a bug: say so plainly, keep serving
             traceback.print_exc(file=sys.stderr)
             self.reply({"id": rid, "ok": False,
-                        "error": f"Something went wrong in Distaph: {type(e).__name__}: {e}"})
+                        "error": f"Something went wrong in Distaph: {type(e).__name__}: {e}"},
+                       to=client)
 
 
 def main():
@@ -360,7 +479,11 @@ def main():
     except OldLibraryError as e:
         print(json.dumps({"event": "needs_upgrade", "message": str(e)}), flush=True)
         sys.exit(3)
-    server.serve()
+    try:
+        server.serve()
+    except RuntimeError as e:  # e.g. another engine already has this library open
+        print(str(e), file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

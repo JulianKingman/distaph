@@ -1,6 +1,8 @@
 # 11 — The Distaph MCP server
 
-Status: approved 2026-12-19. Step 1 built (see Build order).
+Status: approved 2026-12-19. Step 1 built (see Build order). How the server
+reaches the library is replaced by `13-one-engine.md`: it works through the
+open app's engine, and only while the app is open.
 
 ## What it is
 
@@ -164,21 +166,14 @@ Most of this already exists in the app. The gaps:
 | Suggest projects with a reason | Shows local suggestions | Nothing new; assistant suggestions appear the same way, with their reason on hover |
 | Everything else (search, clips, frames, filing, projects, videos, Resolve) | Already there | — |
 
-The app also needs to notice changes made while it's open (it polls every
-few seconds already; it will also check whether the database changed and
-refresh).
+~~The app also needs to notice changes made while it's open.~~ Replaced by
+`13-one-engine.md`: the engine tells the app about every change.
 
 ## 5. Undo for assistant changes
 
-Today undo works by recording, on the app's own database connection, how to
-put each changed row back. The server has its own connection, so its
-changes would miss the app's undo list.
-
-The plan is for the server to record the same undo information for each
-change it makes, in a small shared table in the library database. The app
-picks those up when it refreshes and adds them to its undo list in order.
-⌘Z then undoes the last change, whoever made it. Like the app's own undo,
-this lasts until you quit the app.
+Replaced by `13-one-engine.md`. Assistant changes are made by the app's own
+engine, so they are ordinary undo steps: ⌘Z undoes the last change, whoever
+made it, and this lasts until you quit the app.
 
 ## 6. Build order
 
@@ -186,7 +181,8 @@ this lasts until you quit the app.
    finding, looking, videos, editorial notes, processing status), the
    Settings switch, and Connect for Claude Code, Codex and Claude Desktop
    (Desktop was cheap to include). Search is named `search_footage`.
-2. Filing, videos, editorial notes, processing, and shared undo.
+2. `13-one-engine.md` first. Then filing, videos, editorial notes and
+   processing.
 3. The app additions in section 4.
 4. The in-app Claude panel moves to the server.
 

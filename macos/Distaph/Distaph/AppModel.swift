@@ -119,6 +119,12 @@ final class AppModel {
         engine.onUndoable = { [weak self] step, label in
             self?.registerUndo(step: step, label: label)
         }
+        engine.onChangedElsewhere = { [weak self] in
+            Task {
+                await self?.changed()
+                await self?.resumeRunningJobs()  // processing an assistant started
+            }
+        }
         undoManager?.removeAllActions()  // steps belong to one engine run
         do {
             switch try await engine.start(appRoot: appRoot, library: library) {
@@ -262,7 +268,14 @@ final class AppModel {
         _ = try? await engine.call("jobs.stop", ["kind": kind], as: Bool.self)
     }
 
-    private func resumeRunningJobs() async {
+    /// Stop processing and looking for footage, for quitting (specs/13-one-engine.md §6).
+    func stopProcessing() async {
+        for kind in ["process", "scan"] where jobs[kind].map({ !$0.finished }) ?? false {
+            await stopJob(kind)
+        }
+    }
+
+    func resumeRunningJobs() async {
         guard let running = try? await engine.call("jobs.running", as: [JobMeta].self) else { return }
         for meta in running where jobs[meta.kind] == nil {
             jobs[meta.kind] = FollowedJob(meta: meta)

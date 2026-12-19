@@ -1,6 +1,7 @@
 """The MCP server for AI assistants (specs/11-mcp-server.md): the off switch,
 the read-only tools against a processed test library, and connecting
-assistants.
+assistants. The server works through the open app's engine
+(specs/13-one-engine.md), so each test starts one.
 
 Run:  uv run --python 3.13 --with pytest --with "mcp>=2.4,<3" pytest tests/
 """
@@ -19,7 +20,7 @@ sys.path.insert(0, str(STUBS))
 from mcp import Client, StdioServerParameters  # noqa: E402
 
 from common import load_config, open_db  # noqa: E402
-from engine import assistants, jobs, mcp_server, videos  # noqa: E402
+from engine import assistants, jobs, library, mcp_server, videos  # noqa: E402
 
 
 @pytest.fixture
@@ -28,19 +29,21 @@ def anyio_backend():
 
 
 @pytest.fixture
-def lib(env):
-    """A processed library: one clip with speech, then a quiet stretch."""
+def lib(env, engine):
+    """A processed library: one clip with speech, then a quiet stretch, open
+    in the app (its engine running)."""
     make_clip(env.footage / "a.mov", duration=4, freq=440,
               creation_time="2024-05-01T10:00:00Z")
     run_process(env)
     cfg = load_config(str(env.cfg))
     env.clip_id = rows(env, "SELECT id FROM clip")[0]["id"]
     env.conn = open_db(cfg, str(env.db))
+    env.app = engine()
     return env
 
 
 def server(e):
-    return mcp_server.build(str(e.cfg), str(e.db))
+    return mcp_server.build(str(e.cfg))
 
 
 def switch(e, on: bool):
@@ -143,12 +146,12 @@ def test_progress_of_a_processing_run(env):
               {"event": "progress", "stage": "transcribe", "done": 1, "total": 3,
                "item": "a.mov", "eta_s": 40}]
     log.write_text("".join(json.dumps(e) + "\n" for e in events))
-    p = mcp_server._progress(cfg)
+    p = library.last_run(cfg)
     assert p["running"] is False and p["ended"] == "stopped before finishing"
     assert p["steps_finished"] == [{"step": "scan", "ok": True, "summary": "1 new clip"}]
     log.write_text(log.read_text() + json.dumps(
         {"event": "done", "ok": False, "problems": ["The Photos drive isn't connected."]}) + "\n")
-    p = mcp_server._progress(cfg)
+    p = library.last_run(cfg)
     assert p["ended"] == "finished with problems"
     assert p["problems"] == ["The Photos drive isn't connected."]
 
@@ -179,7 +182,7 @@ async def test_made_up_ids_and_bad_times_are_refused(lib):
     switch(lib, True)
     async with Client(server(lib)) as client:
         r = await client.call_tool("get_clip", {"clip_id": "clip_deadbeef"})
-        assert r.is_error and "no clip clip_deadbeef" in r.content[0].text
+        assert r.is_error and "unknown clip clip_deadbeef" in r.content[0].text
         r = await client.call_tool("get_frame", {"clip_id": lib.clip_id, "at": 9})
         assert r.is_error and "isn't inside" in r.content[0].text
         r = await client.call_tool("get_video", {"video_id": "vid_99"})
@@ -218,7 +221,7 @@ async def test_runs_over_stdio_as_an_assistant_starts_it(lib):
     switch(lib, True)
     params = StdioServerParameters(
         command=sys.executable,
-        args=[str(SCRIPTS / "mcp"), "--config", str(lib.cfg), "--db", str(lib.db)],
+        args=[str(SCRIPTS / "mcp"), "--config", str(lib.cfg)],
         env=child_env())
     async with Client(params) as client:
         r = await call(client, "list_clips")

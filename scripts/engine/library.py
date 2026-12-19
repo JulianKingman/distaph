@@ -1,9 +1,10 @@
 """Seeing your footage: the grid, a clip's page, counts and waiting work."""
 
 import os
+from pathlib import Path
 
 from common import playable_path, source_for, sources, thumbs_dir
-from engine import suggestions, summaries
+from engine import clips as clips_mod, jobs, projects as projects_mod, suggestions, summaries
 
 
 def thumb_url(cfg, clip_id: str) -> str | None:
@@ -92,6 +93,8 @@ def clip(conn, cfg, clip_id: str) -> dict:
         c["take_siblings"] = [s["id"] for s in conn.execute(
             "SELECT id FROM clip WHERE take_group = ? AND id != ?",
             (c["take_group"], clip_id))]
+    c["waiting"] = clips_mod.waiting(conn, cfg, r)
+    c["possible_duplicates"] = clips_mod.possible_duplicates(conn, clip_id)
     return c
 
 
@@ -132,3 +135,64 @@ def stats(conn, cfg) -> dict:
                           "WHERE removed_at IS NULL")) / 3600, 1),
         "sources": sources(cfg),
     }
+
+
+def overview(conn, cfg) -> dict:
+    """Getting your bearings: counts, dates, projects, drives, waiting work."""
+    first, last = conn.execute("SELECT min(capture_date), max(capture_date) FROM clip "
+                               "WHERE removed_at IS NULL").fetchone()
+    return {"library": cfg["_root"], "stats": stats(conn, cfg),
+            "filmed_between": [first, last],
+            "projects": projects_mod.list_all(conn),
+            "videos": conn.execute("SELECT count(*) FROM video").fetchone()[0],
+            "pending": pending(conn, cfg, cfg.get("models", {}).get("embedder")),
+            "processing_now": any(j["kind"] == "process" for j in jobs.running(cfg))}
+
+
+def offline_waiting(conn) -> int:
+    """Clips with work waiting whose footage isn't reachable right now."""
+    n = 0
+    for r in conn.execute(
+            "SELECT id FROM clip WHERE removed_at IS NULL AND ("
+            "(is_canonical_audio = 1 AND transcribed_at IS NULL) "
+            "OR id NOT IN (SELECT DISTINCT clip_id FROM keyframe))"):
+        if playable_path(conn, r["id"]) is None:
+            n += 1
+    return n
+
+
+def last_run(cfg) -> dict | None:
+    """Where the running (or last) processing run is, from its log."""
+    log = jobs.latest_log(cfg, "process")
+    if not log:
+        return None
+    events = jobs.read_log(log)["events"]
+    running = any(j["kind"] == "process" for j in jobs.running(cfg))
+    stage = next((e.get("stage") for e in reversed(events) if e.get("event") == "stage"), None)
+    prog = next((e for e in reversed(events) if e.get("event") == "progress"), None)
+    done = next((e for e in events if e.get("event") == "done"), None)
+    finished = [{"step": e["stage"], "ok": e.get("ok", True), "summary": e.get("summary")}
+                for e in events if e.get("event") == "stage_done"]
+    problems = [p for e in events if e.get("event") in ("stage_done", "done")
+                for p in e.get("problems", [])]
+    out = {"running": running, "started": Path(log).stem.split("-", 1)[1],
+           "steps_finished": finished, "problems": list(dict.fromkeys(problems))}
+    if running:
+        out["now"] = stage
+        if prog and prog.get("stage") == stage:
+            out["progress"] = {k: prog.get(k) for k in ("done", "total", "item", "eta_s")}
+    elif done is None:
+        out["ended"] = "stopped before finishing"
+    else:
+        out["ended"] = "finished" if done.get("ok") else "finished with problems"
+    return out
+
+
+def processing_status(conn, cfg) -> dict:
+    """What's waiting per step, what can't be done until a drive is back, and
+    how the current or last processing run went."""
+    return {"waiting": pending(conn, cfg, cfg.get("models", {}).get("embedder")),
+            "waiting_but_drive_not_connected": offline_waiting(conn),
+            "drives": [{"name": s["name"], "connected": s["available"]} for s in sources(cfg)],
+            "last_run": last_run(cfg)}
+

@@ -17,7 +17,7 @@ Usage:
   scripts/video add VIDEO_ID MOMENT [MOMENT ...] [--note TEXT]
   scripts/video set VIDEO_ID MOMENT [MOMENT ...]      (replace all, in order)
   scripts/video clear VIDEO_ID
-Common options: [--config PATH] [--db PATH] [--json]
+Common options: [--config PATH] [--json]
 """
 
 import argparse
@@ -26,8 +26,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import die, load_config, open_db
-from engine import videos
+from common import die, load_config
+from engine import rpc
 
 
 def main():
@@ -38,25 +38,27 @@ def main():
     ap.add_argument("--note")
     ap.add_argument("--prompt")
     ap.add_argument("--config")
-    ap.add_argument("--db")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    conn = open_db(cfg, args.db)
+
+    def engine(cmd, a=None):
+        return rpc.call(cfg, cmd, a, origin=rpc.COMMAND_LINE, not_open=rpc.NOT_OPEN_CLI)
+
     try:
         if args.action == "list":
-            out = videos.list_all(conn)
+            out = engine("videos.list")
         elif args.action == "create":
             if not args.rest:
                 die("give a title")
-            out = videos.create(conn, " ".join(args.rest), args.prompt)
+            out = engine("videos.create", {"title": " ".join(args.rest), "prompt": args.prompt})
         else:
             if not args.rest:
                 die("give a video id (see `video list`)")
             vid, ids = args.rest[0], args.rest[1:]
             if args.action == "show":
-                v = videos.get(conn, cfg, vid)
+                v = engine("videos.get", {"id": vid})
                 out = {"id": v["id"], "title": v["title"], "prompt": v["prompt"],
                        "moments": [{"n": i["idx"],
                                     "moment": i["segment_id"] or
@@ -66,17 +68,17 @@ def main():
                                        {"shows": i["shot"]}),
                                     "note": i["note"]} for i in v["items"]]}
             elif args.action == "add":
-                out = {"moments": videos.add_items(conn, vid, ids, args.note)}
+                out = {"moments": engine("videos.add_items",
+                                         {"id": vid, "items": ids, "note": args.note})}
             elif args.action == "set":
-                videos.set_items(conn, vid, ids)
+                engine("videos.set_items", {"id": vid, "items": ids})
                 out = {"moments": len(ids)}
             else:
-                videos.set_items(conn, vid, [])
+                engine("videos.set_items", {"id": vid, "items": []})
                 out = {"moments": 0}
-    except videos.VideoError as e:
+    except (rpc.EngineUnavailable, rpc.EngineRefused) as e:
         die(str(e))
     print(json.dumps(out, indent=2, ensure_ascii=False))
-
 
 if __name__ == "__main__":
     main()
