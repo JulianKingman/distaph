@@ -166,25 +166,23 @@ def last_run(cfg) -> dict | None:
     log = jobs.latest_log(cfg, "process")
     if not log:
         return None
-    events = jobs.read_log(log)["events"]
-    running = any(j["kind"] == "process" for j in jobs.running(cfg))
-    stage = next((e.get("stage") for e in reversed(events) if e.get("event") == "stage"), None)
-    prog = next((e for e in reversed(events) if e.get("event") == "progress"), None)
-    done = next((e for e in events if e.get("event") == "done"), None)
-    finished = [{"step": e["stage"], "ok": e.get("ok", True), "summary": e.get("summary")}
-                for e in events if e.get("event") == "stage_done"]
-    problems = [p for e in events if e.get("event") in ("stage_done", "done")
-                for p in e.get("problems", [])]
+    running = any(j["log"] == log for j in jobs.running(cfg))
+    run = jobs.summarize(log, {log} if running else set())
     out = {"running": running, "started": Path(log).stem.split("-", 1)[1],
-           "steps_finished": finished, "problems": list(dict.fromkeys(problems))}
+           "steps_finished": [{k: s[k] for k in ("step", "ok", "summary")}
+                              for s in run["steps"]],
+           "problems": run["problems"]}
     if running:
+        events = jobs.read_log(log)["events"]
+        stage = next((e.get("stage") for e in reversed(events) if e.get("event") == "stage"),
+                     None)
+        prog = next((e for e in reversed(events) if e.get("event") == "progress"), None)
         out["now"] = stage
         if prog and prog.get("stage") == stage:
             out["progress"] = {k: prog.get(k) for k in ("done", "total", "item", "eta_s")}
-    elif done is None:
-        out["ended"] = "stopped before finishing"
     else:
-        out["ended"] = "finished" if done.get("ok") else "finished with problems"
+        out["ended"] = ("stopped before finishing" if run["result"] == "stopped"
+                        else run["result"])
     return out
 
 

@@ -95,6 +95,46 @@ def read_log(path: str, offset: int = 0) -> dict:
     return {"events": events, "offset": offset + end}
 
 
+def summarize(path: str, running_logs: set[str] = frozenset()) -> dict:
+    """One run, read from its log: when, how it ended, and each step's result.
+
+    `result` is "running", "finished", "finished with problems" or "stopped"
+    (it ended without a final word: stopped, or the Mac went to sleep for
+    good). Older logs have no times on their events; for those `ended` is
+    when the log was last written to."""
+    log = Path(path)
+    events = read_log(path)["events"]
+    kind, stamp = log.stem.split("-", 1)
+    started = next((e["at"] for e in events if "at" in e), None)
+    if started is None:
+        started = time.mktime(time.strptime(stamp, "%Y%m%d-%H%M%S"))
+    done = next((e for e in events if e.get("event") == "done"), None)
+    steps = [{"step": e.get("stage"), "ok": e.get("ok", True), "summary": e.get("summary"),
+              "problems": e.get("problems", [])}
+             for e in events if e.get("event") == "stage_done"]
+    problems = [p for e in events if e.get("event") in ("stage_done", "done")
+                for p in e.get("problems", [])]
+    if str(log) in running_logs:
+        result, ended = "running", None
+    else:
+        ended = done.get("at") if done else None
+        if ended is None:
+            ended = log.stat().st_mtime
+        result = ("stopped" if done is None
+                  else "finished" if done.get("ok", True) else "finished with problems")
+    return {"kind": kind, "log": str(log), "started": started, "ended": ended,
+            "result": result, "steps": steps,
+            "problems": list(dict.fromkeys(problems))}
+
+
+def history(cfg, limit: int = 30) -> list[dict]:
+    """Processing runs and footage scans, newest first."""
+    logs = [*jobs_dir(cfg).glob("process-*.jsonl"), *jobs_dir(cfg).glob("scan-*.jsonl")]
+    logs.sort(key=lambda p: p.stem.split("-", 1)[1], reverse=True)
+    now = {j["log"] for j in running(cfg)}
+    return [summarize(str(p), now) for p in logs[:limit]]
+
+
 def latest_log(cfg, kind: str) -> str | None:
     logs = sorted(jobs_dir(cfg).glob(f"{kind}-*.jsonl"))
     return str(logs[-1]) if logs else None

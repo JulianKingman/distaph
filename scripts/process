@@ -19,6 +19,7 @@ Output is JSON Lines on stdout, one event per line, for the app:
   {"event": "progress", "stage": ..., "done": 3, "total": 12, "item": ..., "eta_s": 95}
   {"event": "stage_done", "stage": ..., "ok": true, "summary": "...", "problems": [...]}
   {"event": "done", "ok": true, "problems": [...]}
+Every event also has "at", the time it was written (seconds since 1970).
 Problems are plain sentences, not log lines.
 
 Usage: scripts/process [--stages a,b,...] [--config PATH] [--db PATH]
@@ -55,6 +56,7 @@ VERB = {"scan": "read", "thumbnails": "make a thumbnail for",
 
 
 def emit(**event):
+    event["at"] = round(time.time(), 1)  # for how long each step took
     print(json.dumps(event, ensure_ascii=False), flush=True)
 
 

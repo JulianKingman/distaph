@@ -63,6 +63,35 @@ struct JobEvent: Decodable {
     let doneBytes: Int?
     let totalBytes: Int?
     let saved: String?
+    let at: Double?
+}
+
+/// A processing run or footage scan, from its log (jobs.history).
+struct RunSummary: Decodable, Identifiable, Hashable {
+    struct Step: Decodable, Hashable {
+        let step: String?
+        let ok: Bool
+        let summary: String?
+        let problems: [String]
+    }
+    let kind: String
+    let log: String
+    let started: Double
+    let ended: Double?
+    let result: String
+    let steps: [Step]
+    let problems: [String]
+    var id: String { log }
+}
+
+/// processing.status: what's waiting, and what can't be done until a drive is back.
+struct ProcessingStatus: Decodable {
+    struct Drive: Decodable, Hashable {
+        let name: String
+        let connected: Bool
+    }
+    let waitingButDriveNotConnected: Int
+    let drives: [Drive]
 }
 
 struct JobRead: Decodable {

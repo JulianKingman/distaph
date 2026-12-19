@@ -86,3 +86,42 @@ def test_suggest_survives_a_project_named_twice(env):
     run_script("scan", env)
     run_script("suggest", env, env_extra={"STUB_VLM_REPEAT_PROJECT": "1"})
     assert [r["project"] for r in rows(env, "SELECT project FROM proposal")] == ["music"]
+
+
+def test_runs_are_listed_newest_first_with_how_they_ended(env):
+    sys.path.insert(0, str(SCRIPTS))
+    from common import load_config
+    from engine import jobs
+    cfg = load_config(str(env.cfg))
+    d = jobs.jobs_dir(cfg)
+
+    def write(name, events):
+        (d / name).write_text("".join(json.dumps(e) + "\n" for e in events))
+
+    # an old log, without times
+    write("process-20261201-090000.jsonl", [
+        {"event": "start", "stages": ["scan"]}, {"event": "stage", "stage": "scan"}])
+    write("scan-20261205-090000.jsonl", [
+        {"event": "start", "stages": ["scan"], "at": 100.0},
+        {"event": "stage_done", "stage": "scan", "ok": True, "summary": "2 new",
+         "problems": [], "at": 110.0},
+        {"event": "done", "ok": True, "problems": [], "at": 112.0}])
+    write("process-20261210-090000.jsonl", [
+        {"event": "start", "stages": ["transcribe"], "at": 200.0},
+        {"event": "stage_done", "stage": "transcribe", "ok": False, "summary": "0 transcribed",
+         "problems": ["Couldn't transcribe a.mov: bad audio"], "at": 260.0},
+        {"event": "done", "ok": False, "problems": ["Couldn't transcribe a.mov: bad audio"],
+         "at": 261.0}])
+    runs = jobs.history(cfg)
+    assert [(r["kind"], r["result"]) for r in runs] == [
+        ("process", "finished with problems"), ("scan", "finished"), ("process", "stopped")]
+    assert runs[0]["started"] == 200.0 and runs[0]["ended"] == 261.0
+    assert runs[0]["steps"][0]["problems"] == ["Couldn't transcribe a.mov: bad audio"]
+    assert runs[0]["problems"] == ["Couldn't transcribe a.mov: bad audio"]  # not twice
+    assert runs[2]["started"] > 0 and runs[2]["ended"] > 0  # from the name and the file
+
+
+def test_process_events_carry_their_time(env):
+    make_clip(env.footage / "a.mov", duration=3, freq=440)
+    events = run_process(env, "--stages", "scan")
+    assert all(isinstance(e.get("at"), float) for e in events), events

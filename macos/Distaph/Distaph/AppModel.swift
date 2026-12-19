@@ -15,7 +15,7 @@ enum Phase: Equatable {
 }
 
 enum AppSection: String, Hashable, CaseIterable, Identifiable {
-    case inbox, library, narratives, videos, projects, settings
+    case inbox, library, narratives, videos, projects, processing, settings
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -24,6 +24,7 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable {
         case .narratives: "Narratives"
         case .videos: "Videos"
         case .projects: "Projects"
+        case .processing: "Processing"
         case .settings: "Settings"
         }
     }
@@ -34,6 +35,7 @@ enum AppSection: String, Hashable, CaseIterable, Identifiable {
         case .narratives: "point.3.connected.trianglepath.dotted"
         case .videos: "film.stack"
         case .projects: "folder"
+        case .processing: "gearshape.2"
         case .settings: "gearshape"
         }
     }
@@ -56,23 +58,84 @@ struct DeleteRequest: Identifiable {
 
 /// A job the app is following (processing, a scan, a model download).
 struct FollowedJob: Equatable {
+    struct StepResult {
+        var stage: String
+        var summary: String
+        var ok: Bool
+        var problems: [String]
+        var endedAt: Double?
+    }
+    /// A clip (or shoot) a step started on.
+    struct Worked: Identifiable {
+        let id: Int
+        let stage: String
+        let item: String
+        let at: Double?
+    }
+
     var meta: JobMeta
     var offset = 0
+    var stages: [String] = []  // every step of the run, in order
     var stage: String?
     var done = 0
     var total = 0
     var item: String?
     var etaS: Int?
-    var stageSummaries: [(stage: String, summary: String, ok: Bool)] = []
+    var stageSummaries: [StepResult] = []
+    var stageStartedAt: [String: Double] = [:]
+    var worked: [Worked] = []  // newest last, the last few hundred
     var problems: [String] = []
     var summary: String?
     var finished = false
     var ok = true
+    var sawDone = false  // false when finished means it was stopped
+    var startedAt: Double?
+    var endedAt: Double?
     var doneBytes: Int?
     var totalBytes: Int?
 
     static func == (a: FollowedJob, b: FollowedJob) -> Bool {
         a.meta == b.meta && a.offset == b.offset && a.finished == b.finished
+    }
+
+    var stopped: Bool { finished && !sawDone }
+
+    mutating func apply(_ e: JobEvent) {
+        if let at = e.at {
+            if startedAt == nil { startedAt = at }
+        }
+        switch e.event {
+        case "stage":
+            stage = e.stage; done = 0; total = 0; item = nil; etaS = nil
+            if let s = e.stage, let at = e.at { stageStartedAt[s] = at }
+        case "progress":
+            if let s = e.stage { stage = s }
+            done = e.done ?? done
+            total = e.total ?? total
+            if let i = e.item, i != item {
+                worked.append(Worked(id: (worked.last?.id ?? -1) + 1, stage: stage ?? "", item: i, at: e.at))
+                if worked.count > 400 { worked.removeFirst(worked.count - 400) }
+            }
+            item = e.item ?? item
+            etaS = e.etaS
+            doneBytes = e.doneBytes ?? doneBytes
+            totalBytes = e.totalBytes ?? totalBytes
+        case "start":
+            stages = e.stages ?? stages
+            totalBytes = e.totalBytes ?? totalBytes
+        case "stage_done":
+            stageSummaries.append(StepResult(stage: e.stage ?? "", summary: e.summary ?? "",
+                                             ok: e.ok ?? true, problems: e.problems ?? [], endedAt: e.at))
+        case "done":
+            finished = true
+            sawDone = true
+            ok = e.ok ?? true
+            problems = e.problems ?? []
+            summary = e.summary
+            endedAt = e.at
+        default:
+            break
+        }
     }
 }
 
@@ -309,7 +372,7 @@ final class AppModel {
                 "jobs.read", ["log": job.meta.log, "offset": job.offset], as: JobRead.self) else { continue }
             var j = job
             j.offset = read.offset
-            for e in read.events { apply(e, to: &j) }
+            for e in read.events { j.apply(e) }
             if !j.finished, !(await isAlive(j.meta)) {
                 j.finished = true  // stopped without a final word (e.g. stopped by you)
             }
@@ -331,30 +394,26 @@ final class AppModel {
         return running.contains(meta)
     }
 
-    private func apply(_ e: JobEvent, to j: inout FollowedJob) {
-        switch e.event {
-        case "stage":
-            j.stage = e.stage; j.done = 0; j.total = 0; j.item = nil; j.etaS = nil
-        case "progress":
-            if let s = e.stage { j.stage = s }
-            j.done = e.done ?? j.done
-            j.total = e.total ?? j.total
-            j.item = e.item ?? j.item
-            j.etaS = e.etaS
-            j.doneBytes = e.doneBytes ?? j.doneBytes
-            j.totalBytes = e.totalBytes ?? j.totalBytes
-        case "start":
-            j.totalBytes = e.totalBytes ?? j.totalBytes
-        case "stage_done":
-            j.stageSummaries.append((e.stage ?? "", e.summary ?? "", e.ok ?? true))
-        case "done":
-            j.finished = true
-            j.ok = e.ok ?? true
-            j.problems = e.problems ?? []
-            j.summary = e.summary
-        default:
-            break
-        }
+    /// A past run, read whole from its log.
+    func readRun(_ log: String, kind: String) async -> FollowedJob? {
+        let read: JobRead
+        do { read = try await engine.call("jobs.read", ["log": log, "offset": 0], as: JobRead.self) }
+        catch { alert = error.localizedDescription; return nil }
+        var j = FollowedJob(meta: JobMeta(kind: kind, pid: 0, log: log, started: ""))
+        for e in read.events { j.apply(e) }
+        j.finished = true
+        return j
+    }
+
+    /// Processing runs and footage scans, newest first.
+    func runHistory() async -> [RunSummary] {
+        do { return try await engine.call("jobs.history", as: [RunSummary].self) }
+        catch { alert = error.localizedDescription; return [] }
+    }
+
+    func processingStatus() async -> ProcessingStatus? {
+        do { return try await engine.call("processing.status", as: ProcessingStatus.self) }
+        catch { alert = error.localizedDescription; return nil }
     }
 
     // MARK: Sources and drops

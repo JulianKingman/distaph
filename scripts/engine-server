@@ -424,6 +424,8 @@ class Server:
             return jobs.running(cfg)
         if cmd == "jobs.read":
             return jobs.read_log(a["log"], a.get("offset", 0))
+        if cmd == "jobs.history":
+            return jobs.history(cfg, a.get("limit", 30))
         if cmd == "jobs.latest":
             return jobs.latest_log(cfg, a["kind"])
         if cmd == "jobs.stop":
