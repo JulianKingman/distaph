@@ -1,6 +1,6 @@
 // The main window: sidebar, the Process button with its progress, and
-// drag-and-drop of footage anywhere in the window. The details of a run are on
-// the Processing page (ProcessingView.swift).
+// drag-and-drop of footage anywhere in the window (DropImport.swift). The
+// details of a run are on the Processing page (ProcessingView.swift).
 
 import SwiftUI
 import UniformTypeIdentifiers
@@ -54,15 +54,16 @@ struct MainView: View {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, style: StrokeStyle(lineWidth: 3, dash: [8]))
                     .background(.tint.opacity(0.06))
-                    .overlay(Text("Drop to add this footage — it stays where it is").font(.title2.bold()))
+                    .overlay(Text("Drop to add this footage").font(.title2.bold()))
                     .padding(8)
                     .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-            Task { await handleDrop(providers) }
+        .onDrop(of: [.fileURL, .movie], isTargeted: $dropTargeted) { providers in
+            Task { await model.receiveDrop(providers) }
             return true
         }
+        .sheet(item: $model.pendingDrop) { DropSheet(drop: $0) }
         .overlay(alignment: .bottom) {
             if let notice = model.notice {
                 HStack {
@@ -87,16 +88,6 @@ struct MainView: View {
         }
     }
 
-    private func handleDrop(_ providers: [NSItemProvider]) async {
-        var urls: [URL] = []
-        for p in providers {
-            if let url = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
-               let u = URL(dataRepresentation: url, relativeTo: nil) {
-                urls.append(u)
-            }
-        }
-        if !urls.isEmpty { await model.drop(urls) }
-    }
 }
 
 private struct LibraryFooter: View {

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""import-files — copy dropped footage into the imports folder.
+
+Per specs/16-drop-and-import.md: the "import" step of scripts/process, run
+before the scan. The list file holds a JSON array of paths (files, or folders
+whose videos are all copied). Originals are never touched; files the app
+staged in the imports folder's .incoming are moved instead of copied.
+
+Usage: scripts/import-files --list FILE [--config PATH] [--db PATH] [--progress] [--json]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import Progress, load_config
+from engine import imports
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--list", required=True, dest="list_file")
+    ap.add_argument("--config")
+    ap.add_argument("--db")  # accepted like every step; unused
+    ap.add_argument("--progress", action="store_true")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    paths = json.loads(Path(args.list_file).read_text())
+    prog = Progress(args.progress, len(paths), "import")
+
+    def on_file(done, total, label):
+        prog.total, prog.done = total, done
+        prog.item(label)
+
+    try:
+        report = imports.import_files(cfg, paths, progress=on_file)
+    except ValueError as e:
+        report = {"imported": [], "errors": [{"error": str(e)}]}
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for r in report["imported"]:
+            print(f"{r['from']} -> {r['to']}")
+        for e in report["errors"]:
+            print(f"  error: {e.get('file', '')} {e['error']}", file=sys.stderr)
+    sys.exit(1 if report["errors"] else 0)
+
+
+if __name__ == "__main__":
+    main()

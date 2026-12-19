@@ -548,10 +548,41 @@ struct AssistantSession: Decodable, Hashable {
     let client: String?
 }
 
+// MARK: Dropping footage (specs/16-drop-and-import.md)
+
+/// Where imported copies go, and whether that works right now.
+struct ImportsFolder: Decodable, Equatable {
+    let path: String?
+    let chosen: Bool
+    let available: Bool
+    let problem: String?
+    let insideSource: String?
+}
+
+/// Dropped footage from one folder outside every watched folder.
+struct DropGroup: Decodable, Identifiable, Equatable {
+    let folder: String
+    let dropped: [String]
+    let videos: Int
+    let bytes: Int
+    let canWatch: Bool
+    var id: String { folder }
+}
+
 struct DropPlan: Decodable {
     let scan: [String]
+    let outside: [DropGroup]
+    let skipped: [String]
+    let imports: ImportsFolder
+}
+
+struct TakenDrop: Decodable {
     let newSources: [String]
     let job: JobMeta
+}
+
+struct IncomingFolder: Decodable {
+    let path: String
 }
 
 // MARK: Formatting
@@ -599,7 +630,7 @@ enum Fmt {
     }
 
     static let stageNames: [String: String] = [
-        "scan": "Finding footage", "thumbnails": "Making thumbnails",
+        "import": "Importing copies", "scan": "Finding footage", "thumbnails": "Making thumbnails",
         "transcribe": "Transcribing", "caption": "Describing frames",
         "summarize": "Summarizing clips",
         "suggest": "Suggesting projects", "duplicates": "Looking for duplicates",

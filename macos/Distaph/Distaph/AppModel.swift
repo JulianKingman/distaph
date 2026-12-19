@@ -151,6 +151,8 @@ final class AppModel {
     var jobs: [String: FollowedJob] = [:]  // by kind
     var alert: String?
     var notice: String?
+    /// A drop waiting for the user's answer: watch its folders or import copies.
+    var pendingDrop: PendingDrop?
     /// Bumped after anything changes the library, so screens reload.
     var revision = 0
     /// Library filter requested from elsewhere (e.g. a project's "Show clips").
@@ -421,15 +423,6 @@ final class AppModel {
     func addSource(_ url: URL) async {
         if await perform("sources.add", ["path": url.path], as: Nothing.self) != nil {
             await startScan()
-        }
-    }
-
-    func drop(_ urls: [URL]) async {
-        guard let plan = await perform("sources.drop", ["paths": urls.map(\.path)], as: DropPlan.self) else { return }
-        jobs["scan"] = FollowedJob(meta: plan.job)
-        if !plan.newSources.isEmpty {
-            notice = "Added as a source: " + plan.newSources.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                + ". Distaph is cataloging it where it is — nothing is copied."
         }
     }
 

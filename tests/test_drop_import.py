@@ -1,0 +1,167 @@
+"""Dropping footage from outside the watched folders: the plan, watching,
+importing a copy, the imports folder setting (specs/16-drop-and-import.md)."""
+
+import json
+import sqlite3
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from conftest import SCRIPTS, make_clip, rows, run_process
+
+sys.path.insert(0, str(SCRIPTS))
+from common import load_config  # noqa: E402
+from engine import imports  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def tmp_is_not_temporary(monkeypatch):
+    """Test folders live in the system's temporary folder; only the ones a
+    test names stand for an app's drag copies."""
+    monkeypatch.setenv("DISTAPH_TEMP_ROOTS", "/nowhere")
+
+
+def cfg_of(env):
+    return load_config(str(env.cfg))
+
+
+def test_drop_plan_groups_by_folder_and_changes_nothing(env, tmp_path):
+    outside = tmp_path / "elsewhere"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "x.mov").write_bytes(b"12345")
+    (outside / "sub" / "y.mp4").write_bytes(b"123")
+    (outside / "notes.txt").write_text("not video")
+    before = env.cfg.read_text()
+    plan = imports.plan_drop(cfg_of(env), [
+        str(env.footage / "a.mov"), str(outside / "x.mov"), str(outside / "sub"),
+        str(outside / "notes.txt")])
+    assert plan["scan"] == [str(env.footage / "a.mov")]
+    assert plan["skipped"] == [str(outside / "notes.txt")]
+    assert plan["outside"] == [
+        {"folder": str(outside), "dropped": [str(outside / "x.mov")], "videos": 1,
+         "bytes": 5, "can_watch": True},
+        {"folder": str(outside / "sub"), "dropped": [str(outside / "sub")], "videos": 1,
+         "bytes": 3, "can_watch": True}]
+    assert plan["imports"]["path"] == str(env.footage / "Distaph Imports")
+    assert env.cfg.read_text() == before
+
+
+def test_temporary_folders_can_only_be_imported(env, tmp_path, monkeypatch):
+    drag = tmp_path / "drag"
+    drag.mkdir()
+    (drag / "IMG_1.MOV").write_bytes(b"1")
+    monkeypatch.setenv("DISTAPH_TEMP_ROOTS", str(drag))
+    plan = imports.plan_drop(cfg_of(env), [str(drag / "IMG_1.MOV")])
+    assert plan["outside"][0]["can_watch"] is False
+
+
+def test_imports_folder_defaults_to_first_watched_folder_and_can_be_chosen(env, tmp_path):
+    f = imports.folder(cfg_of(env))
+    assert f == {"path": str(env.footage / "Distaph Imports"), "chosen": False,
+                 "available": True, "inside_source": "Footage"}
+    elsewhere = tmp_path / "Imports"
+    elsewhere.mkdir()
+    imports.set_folder(cfg_of(env), str(elsewhere))
+    text = env.cfg.read_text()
+    assert text.startswith("# test library")
+    data = tomllib.loads(text)
+    assert data["imports"]["path"] == str(elsewhere)
+    assert data["sources"][0]["name"] == "Footage"  # sources kept, and still last
+    assert text.rstrip().endswith('name = "Footage"')
+    f = imports.folder(cfg_of(env))
+    assert f["chosen"] and f["path"] == str(elsewhere) and f["inside_source"] is None
+    imports.set_folder(cfg_of(env), str(elsewhere))  # again: replaced, not added
+    assert env.cfg.read_text().count("[imports]") == 1
+    imports.set_folder(cfg_of(env), None)
+    assert "imports" not in tomllib.loads(env.cfg.read_text())
+    assert imports.folder(cfg_of(env))["path"] == str(env.footage / "Distaph Imports")
+
+
+def test_default_imports_folder_follows_an_unplugged_drive(env, tmp_path):
+    text = env.cfg.read_text().replace(str(env.footage), str(tmp_path / "gone"))
+    env.cfg.write_text(text)
+    f = imports.folder(cfg_of(env))
+    assert f["available"] is False and "isn't connected" in f["problem"]
+
+
+def test_import_copies_into_a_day_folder_and_never_overwrites(env, tmp_path):
+    src = tmp_path / "card"
+    (src / "DCIM").mkdir(parents=True)
+    (src / "DCIM" / "C1.MP4").write_bytes(b"one")
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    (loose / "C1.MP4").write_bytes(b"two")
+    r = imports.import_files(cfg_of(env), [str(src), str(loose / "C1.MP4")])
+    day = env.footage / "Distaph Imports" / time.strftime("%Y-%m-%d")
+    assert [x["to"] for x in r["imported"]] == [str(day / "card" / "DCIM" / "C1.MP4"),
+                                                str(day / "C1.MP4")]
+    r = imports.import_files(cfg_of(env), [str(loose / "C1.MP4")])
+    assert r["imported"][0]["to"] == str(day / "C1 2.MP4")
+    assert (loose / "C1.MP4").read_bytes() == b"two"  # original untouched
+    assert not list(day.rglob(".*"))  # no half-copied files left
+
+
+def test_staged_files_are_moved_and_discarding_cleans_up(env):
+    cfg = cfg_of(env)
+    d = imports.incoming_dir(cfg)
+    (d / "IMG_9.MOV").write_bytes(b"x")
+    r = imports.import_files(cfg, [str(d / "IMG_9.MOV")])
+    assert Path(r["imported"][0]["to"]).name == "IMG_9.MOV"
+    assert not d.exists()
+    d = imports.incoming_dir(cfg)
+    (d / "IMG_8.MOV").write_bytes(b"x")
+    imports.discard_incoming(cfg, [str(d / "IMG_8.MOV")])
+    assert not d.exists()
+    with pytest.raises(ValueError, match="staged"):
+        imports.discard_incoming(cfg, [str(env.footage / "a.mov")])
+
+
+def test_process_imports_then_scans(env, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    make_clip(outside / "clip.mov", duration=2, freq=330)
+    lst = tmp_path / "list.json"
+    lst.write_text(json.dumps([str(outside / "clip.mov")]))
+    events = run_process(env, "--stages", "import,scan", "--import-list", str(lst))
+    done = [e for e in events if e["event"] == "stage_done"]
+    assert [e["stage"] for e in done] == ["import", "scan"]
+    assert done[0]["summary"] == "1 imported"
+    assert events[-1]["ok"] is True, events
+    paths = [r["path"] for r in rows(env, "SELECT path FROM file")]
+    assert len(paths) == 1 and "/Distaph Imports/" in paths[0]
+    assert (outside / "clip.mov").exists()
+
+
+def test_process_wont_import_without_a_list(env):
+    events = run_process(env, "--stages", "import,scan")
+    assert events[-1]["ok"] is False
+
+
+def test_engine_take_drop_watches_and_imports(env, engine, tmp_path):
+    keep = tmp_path / "Old Drive"
+    keep.mkdir()
+    make_clip(keep / "k.mov", duration=2, freq=550)
+    copy = tmp_path / "copy-me"
+    copy.mkdir()
+    make_clip(copy / "c.mov", duration=2, freq=660)
+    e = engine()
+    plan = e.ask("sources.drop", paths=[str(keep / "k.mov"), str(copy / "c.mov")])["result"]
+    assert [g["folder"] for g in plan["outside"]] == [str(keep), str(copy)]
+    r = e.ask("sources.take_drop", watch=[str(keep)], **{"import": [str(copy / "c.mov")]})
+    assert r.get("error") is None, r
+    assert r["result"]["new_sources"] == [str(keep)]
+    log = Path(r["result"]["job"]["log"])
+    for _ in range(300):
+        if log.exists() and '"event": "done"' in log.read_text():
+            break
+        time.sleep(0.1)
+    events = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    assert events[-1]["ok"] is True, events
+    # The job uses the library's own database, as in the app.
+    conn = sqlite3.connect(env.library / "db" / "archive.sqlite")
+    paths = sorted(r[0] for r in conn.execute("SELECT path FROM file"))
+    assert len(paths) == 2 and str(keep / "k.mov") in paths
+    assert any(p.startswith(str(env.footage / "Distaph Imports")) for p in paths)

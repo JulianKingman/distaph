@@ -156,13 +156,3 @@ def test_sources_are_edited_keeping_comments(lib, tmp_path):
     settings.remove_source(load_config(str(env.cfg)), str(new))
     assert [s["path"] for s in tomllib.loads(env.cfg.read_text())["sources"]] == [
         str(env.footage)]
-
-
-def test_drop_plan(lib, tmp_path):
-    env, cfg, conn = lib
-    outside = tmp_path / "elsewhere"
-    outside.mkdir()
-    loose = outside / "x.mov"
-    loose.write_bytes(b"")
-    plan = settings.source_for_drop(cfg, [str(env.footage / "a.mov"), str(loose)])
-    assert plan == {"scan": [str(env.footage / "a.mov")], "new_sources": [str(outside)]}

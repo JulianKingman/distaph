@@ -42,8 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 from common import (OldLibraryError, commit_library, load_config, open_db,
                     resolve_path, sources)
-from engine import (assistants, clips, inbox, jobs, library, narratives, notes, projects,
-                    rpc, search, settings, stories, undo, videos)
+from engine import (assistants, clips, imports, inbox, jobs, library, narratives, notes,
+                    projects, rpc, search, settings, stories, undo, videos)
 
 SAVE_AFTER_IDLE_S = 4.0
 EXPECTED = (ValueError, KeyError, RuntimeError, inbox.InboxError,
@@ -376,15 +376,49 @@ class Server:
             self.changed("renamed a source")
             return None
         if cmd == "sources.drop":
-            plan = settings.source_for_drop(cfg, a["paths"])
-            for p in plan["new_sources"]:
-                settings.add_source(cfg, p)
+            # What a drop means; nothing changes until sources.take_drop.
+            return imports.plan_drop(cfg, a["paths"])
+        if cmd == "sources.take_drop":
+            # The user's answer to a drop: folders to watch and paths to
+            # import. One job does it all, then scans (specs/16).
+            watch, take = a.get("watch", []), a.get("import", [])
+            for f in watch:
+                if not imports.can_watch(Path(f)):
+                    raise ValueError(f"{f} is a temporary folder; it can only be imported")
+                settings.add_source(cfg, f)
                 self.reload_config()
-            if plan["new_sources"]:
+            if take:
+                where = imports.folder(self.cfg)
+                if not where["available"]:
+                    raise ValueError(where["problem"])
+                Path(where["path"]).mkdir(parents=True, exist_ok=True)
+                if not where["inside_source"]:
+                    settings.add_source(self.cfg, where["path"])
+                    self.reload_config()
+                    watch = watch + [where["path"]]
+            if watch:
                 self.changed("new source(s) from a drop")
-            job = jobs.start(self.cfg, "process", ["--stages", "scan,thumbnails"],
-                             kind="scan")
-            return {**plan, "job": job}
+            if take:
+                lst = jobs.jobs_dir(self.cfg) / f"import-{time.strftime('%Y%m%d-%H%M%S')}.json"
+                lst.write_text(json.dumps(take))
+                job = jobs.start(self.cfg, "process",
+                                 ["--stages", "import,scan,thumbnails", "--import-list", str(lst)],
+                                 kind="scan")
+            else:
+                job = jobs.start(self.cfg, "process", ["--stages", "scan,thumbnails"], kind="scan")
+            return {"new_sources": watch, "job": job}
+        if cmd == "imports.folder":
+            return imports.folder(cfg)
+        if cmd == "imports.set":
+            imports.set_folder(cfg, a.get("path"))
+            self.reload_config()
+            self.changed("imports folder " + ("set" if a.get("path") else "back to the default"))
+            return imports.folder(self.cfg)
+        if cmd == "imports.incoming":
+            return {"path": str(imports.incoming_dir(cfg))}
+        if cmd == "imports.discard":
+            imports.discard_incoming(cfg, a["paths"])
+            return None
 
         if cmd == "settings.models":
             return settings.models(cfg)

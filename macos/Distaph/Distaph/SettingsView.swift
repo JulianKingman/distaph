@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var models: [ModelInfo] = []
     @State private var claude: ClaudeInfo?
     @State private var assistants: AssistantsInfo?
+    @State private var imports: ImportsFolder?
     @State private var assistantsBusy = false
     @State private var confirmRemove: Source?
     @State private var renaming: Source?
@@ -38,6 +39,7 @@ struct SettingsView: View {
                             .menuStyle(.borderlessButton).fixedSize()
                     }
                 }
+                if let f = imports { importsRow(f) }
                 HStack {
                     Button("Add a Folder or Drive…") { addSource() }
                     Spacer()
@@ -46,7 +48,7 @@ struct SettingsView: View {
             } header: {
                 Text("Footage sources")
             } footer: {
-                Text("Distaph catalogs footage where it is and never copies or moves it. Clips on a drive that isn't connected stay in your library; they just won't play until it's back.")
+                Text("Distaph catalogs footage where it is and never moves it. Only footage you choose to import when dropping it is copied, into the imports folder. Clips on a drive that isn't connected stay in your library; they just won't play until it's back.")
             }
 
             Section {
@@ -231,8 +233,52 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func importsRow(_ f: ImportsFolder) -> some View {
+        HStack {
+            Image(systemName: "square.and.arrow.down").foregroundStyle(f.available ? Color.primary : Color.secondary)
+            VStack(alignment: .leading) {
+                Text("Imports folder")
+                if let path = f.path {
+                    Text(path + (f.chosen ? "" : " (inside the first watched folder)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let problem = f.problem { Text(problem).font(.caption).foregroundStyle(.orange) }
+            }
+            Spacer()
+            Menu {
+                Button("Choose a Folder…") { chooseImports() }
+                if f.chosen {
+                    Button("Use the First Watched Folder") { Task { await setImports(nil) } }
+                }
+                if let path = f.path {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                        .disabled(!FileManager.default.fileExists(atPath: path))
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).fixedSize()
+        }
+    }
+
+    private func chooseImports() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Import Here"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await setImports(url.path) }
+    }
+
+    private func setImports(_ path: String?) async {
+        let args: [String: Any] = path.map { ["path": $0] } ?? [:]
+        if let f = await model.perform("imports.set", args, as: ImportsFolder.self) { imports = f }
+    }
+
     private func load() async {
         do {
+            imports = try await model.engine.call("imports.folder", as: ImportsFolder.self)
             models = try await model.engine.call("settings.models", as: [ModelInfo].self)
             if claude == nil { claude = try await model.engine.call("settings.claude", as: ClaudeInfo.self) }
             if assistants == nil { assistants = try await model.engine.call("assistants.status", as: AssistantsInfo.self) }

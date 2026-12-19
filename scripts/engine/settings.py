@@ -131,20 +131,3 @@ def rename_source(cfg, path: str, name: str) -> None:
         raise ValueError(f"not a source: {path}")
     write_sources(cfg, entries)
 
-
-def source_for_drop(cfg, paths: list[str]) -> dict:
-    """What a drag and drop means: paths already inside a source are scanned
-    there; a dropped folder outside every source becomes a new source; loose
-    files outside every source make their folder a source."""
-    inside, new_sources = [], []
-    for raw in paths:
-        p = Path(raw).expanduser().resolve()
-        src = next((s for s in sources(cfg)
-                    if Path(s["path"]) == p or Path(s["path"]) in p.parents), None)
-        if src:
-            inside.append(str(p))
-        else:
-            folder = p if p.is_dir() else p.parent
-            if str(folder) not in new_sources:
-                new_sources.append(str(folder))
-    return {"scan": inside, "new_sources": new_sources}

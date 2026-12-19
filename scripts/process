@@ -4,6 +4,8 @@
 Per specs/09-native-app.md ("Processing is manual"): the app's Process button
 runs this. Stages, each skipping work already done:
 
+  import      copy dropped footage into the imports folder (only when asked,
+              with --import-list; specs/16-drop-and-import.md)
   scan        find new, moved and missing files in every available source
   thumbnails  a picture per clip
   transcribe  what's said (Whisper)
@@ -22,7 +24,7 @@ Output is JSON Lines on stdout, one event per line, for the app:
 Every event also has "at", the time it was written (seconds since 1970).
 Problems are plain sentences, not log lines.
 
-Usage: scripts/process [--stages a,b,...] [--config PATH] [--db PATH]
+Usage: scripts/process [--stages a,b,...] [--import-list FILE] [--config PATH] [--db PATH]
 """
 
 import argparse
@@ -39,6 +41,7 @@ from common import commit_library, load_config, open_db
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 STAGES = {
+    "import": "import-files",
     "scan": "scan",
     "thumbnails": "thumbs",
     "transcribe": "transcribe",
@@ -48,7 +51,7 @@ STAGES = {
     "duplicates": "dupes",
     "index": "embed",
 }
-VERB = {"scan": "read", "thumbnails": "make a thumbnail for",
+VERB = {"import": "import", "scan": "read", "thumbnails": "make a thumbnail for",
         "transcribe": "transcribe", "caption": "describe the frames of",
         "summarize": "summarize",
         "suggest": "suggest projects for", "duplicates": "compare",
@@ -61,6 +64,8 @@ def emit(**event):
 
 
 def summarize(stage: str, r: dict) -> str:
+    if stage == "import":
+        return f"{len(r.get('imported', []))} imported"
     if stage == "scan":
         bits = [f"{len(r.get('new', []))} new"]
         for k, label in (("moved", "moved"), ("copies", "copies"), ("missing", "missing")):
@@ -158,10 +163,11 @@ def main():
     ap.add_argument("--stages", help="comma-separated subset, in pipeline order")
     ap.add_argument("--config")
     ap.add_argument("--db")
+    ap.add_argument("--import-list", help="JSON list of paths for the import step")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    wanted = list(STAGES)
+    wanted = [s for s in STAGES if s != "import"]  # import only when asked
     if args.stages:
         asked = [s.strip() for s in args.stages.split(",") if s.strip()]
         unknown = [s for s in asked if s not in STAGES]
@@ -169,6 +175,10 @@ def main():
             emit(event="done", ok=False, problems=[f"Unknown stage: {', '.join(unknown)}"])
             sys.exit(2)
         wanted = [s for s in STAGES if s in asked]
+    if ("import" in wanted) != bool(args.import_list):
+        emit(event="done", ok=False,
+             problems=["The import step needs --import-list, and only it takes one."])
+        sys.exit(2)
     passthrough = []
     if args.config:
         passthrough += ["--config", args.config]
@@ -179,7 +189,8 @@ def main():
     all_problems, ok = [], True
     for stage in wanted:
         emit(event="stage", stage=stage)
-        r = run_stage(stage, passthrough)
+        extra = ["--list", args.import_list] if stage == "import" else []
+        r = run_stage(stage, passthrough + extra)
         probs = problems(stage, r)
         all_problems += probs
         stage_ok = r["exit"] == 0
