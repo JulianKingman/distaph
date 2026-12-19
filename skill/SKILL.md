@@ -65,7 +65,7 @@ app shows the video's moments as cards and refreshes them each time you run
 `distaph video`, so the user watches it fill in.
 
 1. Understand the ask (e.g. "overview of my charango, part 1 of 2"). Read
-   `editorial-notes.md` in the library and honor it.
+   the editorial notes (`distaph notes show`) and honor them.
 2. Gather candidates with `search` (segment level for what's said; keyframe
    level for what's shown). Scope by project when the ask names one.
 3. Select and order — this is the editorial judgment. Rhythm beats
@@ -90,7 +90,8 @@ app shows the video's moments as cards and refreshes them each time you run
    this").
 
 The user reorders, plays it through and opens it in Resolve from the app.
-Feedback about taste goes into `editorial-notes.md` (ask before adding a line).
+Feedback about taste goes into the editorial notes (ask before adding a line;
+`distaph notes set -` replaces them, so show the user the whole new text first).
 
 ## Suggesting projects
 

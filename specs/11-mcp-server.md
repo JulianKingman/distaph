@@ -117,7 +117,7 @@ stay yours.
 No tool deletes a video. You do that in the app.
 
 ### Editorial notes
-Your rules of taste for editing, in `editorial-notes.md` in the library
+Your rules of taste for editing, in the library database (`12-stories.md` section 8)
 ("Rhythm beats completeness."). Assistants read them before choosing
 moments.
 
@@ -158,7 +158,7 @@ Most of this already exists in the app. The gaps:
 
 | Server can | App today | To add |
 |---|---|---|
-| Read and change editorial notes | Nothing | An **Editorial Notes** page (sidebar, under Videos): a plain text editor that saves to `editorial-notes.md`, with undo |
+| Read and change editorial notes | Nothing | An **Editorial Notes** page (sidebar, under Videos): a plain text editor that saves to the database, with undo |
 | Process chosen steps only | Process does everything | A menu next to Process: "Process only › Thumbnails / Transcribe / …" |
 | See what's waiting, per step | A count badge | Show the per-step breakdown when you click the badge |
 | See sound levels | Nothing | A loudness line under the clip player, with quiet stretches shaded |

@@ -7,10 +7,10 @@ sources in `distaph.toml`; Distaph never copies, moves or renames it.
 - `distaph.toml` — my footage sources and which local models to use.
 - `facts/` — everything Distaph knows and everything I decided, as text:
   clips and where their files are, transcripts, frame descriptions, projects
-  and which clips are in them, duplicate answers, videos. Versioned.
+  and which clips are in them, duplicate answers, videos, narratives,
+  stories and my editorial notes. Versioned.
 - `cuts/` — each video's moments (`*.json`) and its Resolve timeline
   (`*.fcpxml`, rebuilt any time, not versioned).
-- `editorial-notes.md` — my taste rules for cuts; Claude reads them.
 - `db/` — the working database. Not versioned; rebuild it with
   `distaph import-facts && distaph embed`.
 

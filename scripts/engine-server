@@ -42,12 +42,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 from common import (OldLibraryError, commit_library, load_config, open_db,
                     resolve_path, sources)
-from engine import (assistants, clips, inbox, jobs, library, notes, projects, rpc, search,
-                    settings, undo, videos)
+from engine import (assistants, clips, inbox, jobs, library, narratives, notes, projects,
+                    rpc, search, settings, stories, undo, videos)
 
 SAVE_AFTER_IDLE_S = 4.0
 EXPECTED = (ValueError, KeyError, RuntimeError, inbox.InboxError,
-            projects.ProjectError, videos.VideoError, undo.UndoError, clips.ClipError)
+            projects.ProjectError, videos.VideoError, undo.UndoError, clips.ClipError,
+            narratives.NarrativeError, stories.StoryError)
 
 # Commands that can be undone, with the name Edit › Undo shows for each
 # (specs/10-undo-and-delete.md).
@@ -62,6 +63,18 @@ UNDO_LABELS = {
     "videos.create": "New Video", "videos.update": "Video Details",
     "videos.delete": "Delete Video", "videos.set_items": "Edit Video",
     "videos.add_items": "Add to Video", "videos.shortlist": "Shortlist",
+    "notes.set": "Editorial Notes",
+    "narratives.create": "New Narrative", "narratives.suggest": "Suggested Narrative",
+    "narratives.update": "Narrative Details", "narratives.keep": "Keep Narrative",
+    "narratives.dismiss": "Dismiss Narrative", "narratives.add_moments": "Add to Narrative",
+    "narratives.set_moment": "Edit Narrative Moment",
+    "narratives.remove_moment": "Remove from Narrative",
+    "narratives.delete": "Delete Narrative",
+    "stories.create": "New Story", "stories.update": "Story Details",
+    "stories.set_narratives": "Story Narratives", "stories.delete": "Delete Story",
+    "stories.add_beats": "Add Beat", "stories.update_beat": "Edit Beat",
+    "stories.add_moments": "Add to Story", "stories.move_moment": "Move Moment",
+    "stories.move_beat": "Move Beat", "stories.remove_beat": "Delete Beat",
 }
 
 
@@ -73,6 +86,8 @@ class Server:
         self.dirty_since = None
         self.changes: list[str] = []
         undo.install(self.conn)
+        if notes.move_old_file(self.conn, self.cfg):
+            self.changed("editorial notes moved into the library database")
         self.steps: dict[str, dict] = {}   # undo steps, by the app's name for them
         self.next_step = 1
 
@@ -110,6 +125,10 @@ class Server:
             return library.overview(c, cfg)
         if cmd == "notes.get":
             return notes.get(c)
+        if cmd == "notes.set":
+            notes.set(c, a["text"])
+            self.changed("editorial notes")
+            return None
         if cmd == "processing.status":
             return library.processing_status(c, cfg)
 
@@ -245,6 +264,99 @@ class Server:
                 title = videos.get(c, cfg, a["id"])["title"]
                 r["job"] = videos.open_in_resolve(cfg, r, title)
             return r
+
+        if cmd == "narratives.list":
+            return narratives.list_all(c, a.get("status"))
+        if cmd == "narratives.get":
+            return narratives.get(c, cfg, a["id"])
+        if cmd == "narratives.create":
+            r = narratives.create(c, a["title"], a.get("meaning"), a.get("moments"))
+            self.changed(f"new narrative {r['title']}")
+            return r
+        if cmd == "narratives.suggest":
+            r = narratives.suggest(c, a["title"], a.get("meaning"), a.get("reason"),
+                                   a.get("moments") or [], a.get("suggested_by") or "assistant")
+            self.changed(f"suggested narrative {r['title']}")
+            return r
+        if cmd == "narratives.update":
+            narratives.update(c, a["id"], title=a.get("title"), meaning=a.get("meaning"))
+            self.changed("narrative details")
+            return None
+        if cmd == "narratives.keep":
+            narratives.keep(c, a["id"])
+            self.changed("kept a narrative")
+            return None
+        if cmd == "narratives.dismiss":
+            narratives.dismiss(c, a["id"])
+            self.changed("dismissed a narrative")
+            return None
+        if cmd == "narratives.add_moments":
+            n = narratives.add_moments(c, a["id"], a["items"], role=a.get("role"),
+                                       note=a.get("note"))
+            self.changed("added to a narrative")
+            return n
+        if cmd == "narratives.set_moment":
+            narratives.set_moment(c, a["id"], int(a["n"]), role=a.get("role"),
+                                  note=a.get("note"))
+            self.changed("edited a narrative")
+            return None
+        if cmd == "narratives.remove_moment":
+            narratives.remove_moment(c, a["id"], int(a["n"]))
+            self.changed("removed from a narrative")
+            return None
+        if cmd == "narratives.delete":
+            narratives.delete(c, a["id"])
+            self.changed("deleted a narrative")
+            return None
+
+        if cmd == "stories.list":
+            return stories.list_all(c)
+        if cmd == "stories.get":
+            return stories.get(c, cfg, a["id"])
+        if cmd == "stories.to_record":
+            return stories.to_record(c)
+        if cmd == "stories.create":
+            r = stories.create(c, a["title"], a.get("description"), a.get("narratives"))
+            self.changed(f"new story {r['title']}")
+            return r
+        if cmd == "stories.update":
+            stories.update(c, a["id"], title=a.get("title"), description=a.get("description"))
+            self.changed("story details")
+            return None
+        if cmd == "stories.set_narratives":
+            stories.set_narratives(c, a["id"], a["narratives"])
+            self.changed("story narratives")
+            return None
+        if cmd == "stories.delete":
+            stories.delete(c, a["id"])
+            self.changed("deleted a story")
+            return None
+        if cmd == "stories.add_beats":
+            r = stories.add_beats(c, a["id"], a["beats"], after=a.get("after"))
+            self.changed("added to a story")
+            return r
+        if cmd == "stories.update_beat":
+            fields = {k: a[k] for k in stories.BEAT_FIELDS if k in a}
+            stories.update_beat(c, a["beat_id"], moments=a.get("moments"), **fields)
+            self.changed("edited a story")
+            return None
+        if cmd == "stories.add_moments":
+            n = stories.add_moments(c, a["beat_id"], a["items"], a.get("note"))
+            self.changed("added to a story")
+            return n
+        if cmd == "stories.move_moment":
+            stories.move_moment(c, a["beat_id"], int(a["idx"]), a["to_beat_id"],
+                                a.get("to_idx"))
+            self.changed("edited a story")
+            return None
+        if cmd == "stories.move_beat":
+            stories.move_beat(c, a["beat_id"], int(a["to_idx"]))
+            self.changed("edited a story")
+            return None
+        if cmd == "stories.remove_beat":
+            stories.remove_beat(c, a["beat_id"])
+            self.changed("edited a story")
+            return None
 
         if cmd == "sources.list":
             return sources(cfg)

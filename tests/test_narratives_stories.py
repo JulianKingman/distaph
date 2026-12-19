@@ -235,3 +235,41 @@ def test_editorial_notes_move_into_the_database(env, monkeypatch):
     assert not notes.move_old_file(conn, cfg)
     notes.set(conn, "Emotion first.")
     assert notes.get(conn) == "Emotion first."
+
+
+# ------------------------------------------------------------------ through the engine
+
+def test_the_app_edits_stories_and_undoes_them(lib, engine):
+    env, cfg, conn, a, b, segs = lib
+    app = engine(env)
+    n = app.ask("narratives.create", title="Building the charango", moments=[segs[0]])
+    assert n["ok"] and n["undo"]["label"] == "New Narrative"
+    s = app.ask("stories.create", title="The charango", narratives=[n["result"]["id"]])["result"]
+    r = app.ask("stories.add_beats", id=s["id"], beats=[
+        {"text": "Choosing the wood", "moments": [segs[0]]},
+        {"text": "The neck cracks", "connection": "but the glue doesn't hold"}])
+    one, two = r["result"]
+    moved = app.ask("stories.move_beat", beat_id=two, to_idx=0)
+    assert moved["undo"]["label"] == "Move Beat"
+    assert [x["id"] for x in app.ask("stories.get", id=s["id"])["result"]["beats"]] == [two, one]
+    assert app.ask("undo.apply", step=moved["undo"]["step"], record_as="redo-1")["ok"]
+    assert [x["id"] for x in app.ask("stories.get", id=s["id"])["result"]["beats"]] == [one, two]
+    bad = app.ask("stories.add_moments", beat_id=two, items=["seg_made_up_r1_0000"])
+    assert not bad["ok"] and "not a real moment" in bad["error"]
+    gone = app.ask("stories.delete", id=s["id"])
+    assert gone["undo"]["label"] == "Delete Story"
+    assert app.ask("undo.apply", step=gone["undo"]["step"], record_as="redo-2")["ok"]
+    assert len(app.ask("stories.get", id=s["id"])["result"]["beats"]) == 2
+
+
+def test_the_engine_moves_editorial_notes_in_and_the_command_line_reads_them(env, engine):
+    (env.library / "editorial-notes.md").write_text("Rhythm beats completeness.\n")
+    app = engine(env)
+    assert not (env.library / "editorial-notes.md").exists()
+    assert app.ask("notes.get")["result"] == "Rhythm beats completeness.\n"
+    r = app.ask("notes.set", text="Emotion first.")
+    assert r["undo"]["label"] == "Editorial Notes"
+    out = run_script("notes", env, "show", expect_ok=False)
+    assert out.returncode == 0 and out.stdout.strip() == "Emotion first."
+    assert app.ask("undo.apply", step=r["undo"]["step"], record_as="redo")["ok"]
+    assert app.ask("notes.get")["result"] == "Rhythm beats completeness.\n"

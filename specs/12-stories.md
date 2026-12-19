@@ -330,11 +330,10 @@ server's shared undo (step 2 of `11-mcp-server.md`).
 ## 12. Build order
 
 1. **Built 2026-12-19:** tables, `scripts/engine/narratives.py`,
-   `scripts/engine/stories.py`, `scripts/engine/notes.py`, `facts/` backup
-   (now including project suggestions), undo, tests. Still to do in this
-   step: engine server commands and switching `get_editorial_notes` and the
-   app to the table (moving `editorial-notes.md` in), waiting on the
-   one-engine work in `13-one-engine.md` that is changing those files.
+   `scripts/engine/stories.py`, `scripts/engine/notes.py`, engine server
+   commands with undo, `facts/` backup (now including project suggestions),
+   editorial notes moved into the database (with `distaph notes` for the
+   in-app Claude), tests.
 2. Narratives page and Add to Narrative.
 3. Stories page: beats, connections, said/seen, gaps, Add to Story; the To
    Record list.

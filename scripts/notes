@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""notes — your editorial notes: rules of taste for editing ("Rhythm beats
+completeness."). Read them before choosing or ordering moments. They live in
+the library database (specs/12-stories.md section 8).
+
+Usage:
+  scripts/notes show
+  scripts/notes set TEXT          (replaces the notes; ask the user first)
+  scripts/notes set -             (read the new notes from stdin)
+Common options: [--config PATH]
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import die, load_config
+from engine import rpc
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=["show", "set"])
+    ap.add_argument("text", nargs="*")
+    ap.add_argument("--config")
+    ap.add_argument("--json", action="store_true", dest="as_json")  # accepted for symmetry
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+
+    def engine(cmd, a=None):
+        return rpc.call(cfg, cmd, a, origin=rpc.COMMAND_LINE, not_open=rpc.NOT_OPEN_CLI)
+
+    try:
+        if args.action == "show":
+            print(engine("notes.get") or "(no editorial notes yet)")
+        else:
+            if not args.text:
+                die("give the new notes, or - to read them from stdin")
+            text = sys.stdin.read() if args.text == ["-"] else " ".join(args.text)
+            engine("notes.set", {"text": text})
+            print("saved")
+    except (rpc.EngineUnavailable, rpc.EngineRefused) as e:
+        die(str(e))
+
+
+if __name__ == "__main__":
+    main()

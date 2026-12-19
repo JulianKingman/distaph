@@ -53,7 +53,7 @@ def child_env(env_extra=None):
 
 # Scripts that talk to the open app's engine instead of the database
 # (specs/13-one-engine.md): they take no --db.
-THROUGH_ENGINE = {"search", "video"}
+THROUGH_ENGINE = {"search", "video", "notes"}
 
 
 @pytest.fixture(autouse=True)
