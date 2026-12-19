@@ -20,7 +20,8 @@ from pathlib import Path
 from common import fingerprint, move_to_trash, transaction
 
 TABLES = ("clip", "file", "project", "clip_project", "proposal", "dupe_pair",
-          "video", "video_item")
+          "video", "video_item", "narrative", "narrative_moment", "story",
+          "story_narrative", "beat", "beat_moment", "editorial_notes")
 
 
 class UndoError(ValueError):

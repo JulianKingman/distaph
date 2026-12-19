@@ -220,8 +220,20 @@ def open_db(cfg: dict, db_override: str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     _add_picture_moments(conn)
     _add_clip_summary_columns(conn)
+    _add_story_columns(conn)
     conn.executescript(SCHEMA_PATH.read_text())
     return conn
+
+
+def _add_story_columns(conn):
+    """Libraries made before stories: videos don't yet remember the story
+    and beat they were made from (specs/12-stories.md)."""
+    for table, col, ref in (("video", "story_id", "story(id)"),
+                            ("video_item", "beat_id", "beat(id)")):
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT "
+                         f"REFERENCES {ref} ON DELETE SET NULL")
 
 
 def _add_clip_summary_columns(conn):
@@ -258,9 +270,10 @@ def transaction(conn):
 
 
 # Tables written out as text (specs/09-native-app.md, "One working copy").
-# Embeddings and proposals are excluded on purpose: both are regenerated from
-# the text that is exported. Columns that change on every scan are left out
-# so git history only shows real changes.
+# Every kind of data is backed up the same way (specs/12-stories.md); the one
+# exception is embeddings, which are large and rebuild from the exported text
+# in minutes. Columns that change on every scan are left out so git history
+# only shows real changes.
 EXPORT_TABLES = {
     "clip": ("id", ()),
     "file": ("path", ("last_seen", "mtime")),
@@ -268,9 +281,17 @@ EXPORT_TABLES = {
     "keyframe": ("id", ()),
     "project": ("slug", ()),
     "clip_project": ("clip_id, project", ()),
+    "proposal": ("clip_id, project", ()),
     "dupe_pair": ("a, b", ()),
     "video": ("id", ()),
     "video_item": ("video_id, idx", ()),
+    "narrative": ("id", ()),
+    "narrative_moment": ("narrative_id, n", ()),
+    "story": ("id", ()),
+    "story_narrative": ("story_id, narrative_id", ()),
+    "beat": ("id", ()),
+    "beat_moment": ("beat_id, idx", ()),
+    "editorial_notes": ("id", ()),
 }
 FACT_TABLES = {t: order for t, (order, _) in EXPORT_TABLES.items()}  # back-compat
 

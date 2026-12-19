@@ -80,7 +80,7 @@ def test_videos_only_hold_real_moments_and_export_a_timeline(lib):
     assert out["fcpxml"].endswith("cuts/charango-overview-part-1.fcpxml")
 
 
-def test_picture_moments_from_frames_and_by_hand(lib):
+def test_picture_moments_from_frames_and_by_hand(lib, engine):
     """Silent footage can be in a video: the seconds around a described frame,
     or a stretch picked by hand. Both are checked against the clip."""
     env, cfg, conn = lib
@@ -111,6 +111,7 @@ def test_picture_moments_from_frames_and_by_hand(lib):
     assert [c.get("name") for c in root.findall(".//asset-clip")] == [
         f"{cid}@3.0-5.5", f"{cid}@8.0-11.5", f"{cid}@0.5-2.0"]
     assert run_script("validate", env, "--cut", out["cut"])["ok"]
+    engine(env)
     shown = run_script("video", env, "show", v)["moments"][0]
     assert shown["moment"] == f"{cid}@3-5.5" and shown["shows"] == "frame 1"
 
@@ -124,7 +125,8 @@ def test_old_video_items_get_the_new_shape(env):
             VALUES ('clip_a', 'fp', 1, '/x.mov', 'x');
         INSERT INTO segment (id, clip_id, gen, idx, t_in, t_out, text)
             VALUES ('seg_a_r1_0000', 'clip_a', 1, 0, 0, 1, 'hi');
-        INSERT INTO video VALUES ('vid_1', 'Old', NULL, 'x', 'x');
+        INSERT INTO video (id, title, prompt, created_at, updated_at)
+            VALUES ('vid_1', 'Old', NULL, 'x', 'x');
         DROP TABLE video_item;
         CREATE TABLE video_item (video_id TEXT NOT NULL, idx INTEGER NOT NULL,
                                  segment_id TEXT NOT NULL, note TEXT,

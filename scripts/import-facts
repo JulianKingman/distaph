@@ -25,7 +25,9 @@ from common import EXPORT_TABLES, die, load_config, open_db
 
 # Insert order respects foreign keys: clips before the rows that reference them.
 ORDER = ["project", "clip", "file", "segment", "keyframe", "clip_project",
-         "dupe_pair", "video", "video_item"]
+         "proposal", "dupe_pair", "narrative", "narrative_moment", "story",
+         "story_narrative", "beat", "beat_moment", "video", "video_item",
+         "editorial_notes"]
 
 
 def main():
@@ -52,7 +54,6 @@ def main():
     conn.execute("BEGIN")
     try:
         if args.replace:
-            conn.execute("DELETE FROM proposal")  # refers to clips; regenerated
             for table in reversed(ORDER):
                 conn.execute(f"DELETE FROM {table}")
         for table in ORDER:

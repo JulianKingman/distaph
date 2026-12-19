@@ -1,6 +1,6 @@
 # 12 — Narratives and stories
 
-Status: draft 2026-12-19, waiting for review.
+Status: approved 2026-12-19. Step 1 built (see Build order).
 
 ## Three layers
 
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS narrative (
     id            TEXT PRIMARY KEY,   -- narr_<n>
     title         TEXT NOT NULL,
     meaning       TEXT,               -- what it means, as of now
-    status        TEXT NOT NULL DEFAULT 'kept', -- 'suggested' | 'kept'
+    status        TEXT NOT NULL DEFAULT 'kept', -- 'suggested' | 'kept' | 'dismissed'
     reason        TEXT,               -- for a suggestion: why the assistant sees it
     suggested_by  TEXT,               -- model or assistant name; empty when you made it
     created_at    TEXT NOT NULL,
@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS beat (
     text          TEXT NOT NULL,
     kind          TEXT NOT NULL DEFAULT 'event', -- 'event' | 'reflection' | 'recap'
     connection    TEXT,               -- how it follows from the beat before (section 3)
+    connection_ok INTEGER NOT NULL DEFAULT 0, -- you accepted a plain "and then"
     to_record     TEXT,               -- what's missing and should be recorded
     to_record_kind TEXT,              -- 'footage' | 'voiceover'
     UNIQUE(story_id, idx)
@@ -127,7 +128,8 @@ large, grows quickly, and rebuilds from the backed-up text in minutes.
   to Narrative").
 - **Found by AI** (section 5): suggested narratives appear in the Inbox, each
   with its meaning, the reason it was suggested and its evidence. Keep it,
-  edit it, or dismiss it. Kept, it's yours like any other.
+  edit it, or dismiss it. Kept, it's yours like any other. Dismissed, it's
+  remembered, so the same thing isn't suggested again.
 
 **A narrative's page:** title, what it means, then its moments in filming
 order, across projects. Each moment shows its role:
@@ -327,9 +329,12 @@ server's shared undo (step 2 of `11-mcp-server.md`).
 
 ## 12. Build order
 
-1. Tables, `scripts/engine/narratives.py` and `scripts/engine/stories.py`,
-   engine server commands, `facts/` export, undo, editorial notes move.
-   Tests.
+1. **Built 2026-12-19:** tables, `scripts/engine/narratives.py`,
+   `scripts/engine/stories.py`, `scripts/engine/notes.py`, `facts/` backup
+   (now including project suggestions), undo, tests. Still to do in this
+   step: engine server commands and switching `get_editorial_notes` and the
+   app to the table (moving `editorial-notes.md` in), waiting on the
+   one-engine work in `13-one-engine.md` that is changing those files.
 2. Narratives page and Add to Narrative.
 3. Stories page: beats, connections, said/seen, gaps, Add to Story; the To
    Record list.

@@ -44,31 +44,13 @@ def list_all(conn) -> list[dict]:
 
 
 def get(conn, cfg, vid: str) -> dict:
-    from engine.library import thumb_url
+    from engine.moments import describe
     v = conn.execute("SELECT * FROM video WHERE id = ?", (vid,)).fetchone()
     if v is None:
         raise VideoError(f"no video {vid}")
-    items = []
-    for r in conn.execute(
-            "SELECT i.idx, i.note, i.segment_id, "
-            "coalesce(s.t_in, i.t_in) AS t_in, coalesce(s.t_out, i.t_out) AS t_out, "
-            "s.text, c.id AS clip_id, c.source_name, c.capture_date, c.path, c.visual_summary, "
-            "c.duration_s AS clip_duration_s "
-            "FROM video_item i LEFT JOIN segment s ON s.id = i.segment_id "
-            "JOIN clip c ON c.id = coalesce(s.clip_id, i.clip_id) "
-            "WHERE i.video_id = ? ORDER BY i.idx", (vid,)):
-        it = dict(r)
-        it["kind"] = "speech" if r["segment_id"] else "picture"
-        it["thumb"] = thumb_url(cfg, r["clip_id"])
-        it["available"] = os.path.exists(r["path"])
-        # The described frame nearest the moment (for a picture moment, the
-        # one it was made from: it sits in the middle).
-        mid = r["t_in"] if r["segment_id"] else (r["t_in"] + r["t_out"]) / 2
-        kf = conn.execute("SELECT caption FROM keyframe WHERE clip_id = ? "
-                          "ORDER BY abs(t - ?) LIMIT 1",
-                          (r["clip_id"], mid)).fetchone()
-        it["shot"] = kf["caption"] if kf else None
-        items.append(it)
+    items = [describe(conn, cfg, dict(r)) for r in conn.execute(
+        "SELECT idx, note, segment_id, clip_id, t_in, t_out, beat_id FROM video_item "
+        "WHERE video_id = ? ORDER BY idx", (vid,))]
     return {**dict(v), "items": items}
 
 
