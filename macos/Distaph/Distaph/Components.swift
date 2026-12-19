@@ -1,5 +1,5 @@
-// Small pieces used across screens: thumbnails, the video player, the
-// project picker.
+// Small pieces used across screens: thumbnails, the video player, "Add to
+// Video". The project field is in ProjectField.swift.
 
 import AVKit
 import SwiftUI
@@ -156,65 +156,6 @@ final class ClipPlayer {
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         player.play()
     }
-}
-
-/// Choose projects (several allowed) or make a new one.
-struct ProjectPicker: View {
-    @Environment(AppModel.self) private var model
-    @Binding var chosen: Set<String>
-    @Binding var newTitles: [String]
-    @State private var filter = ""
-    @State private var newTitle = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("Find a project", text: $filter).textFieldStyle(.roundedBorder)
-            List {
-                ForEach(model.projects.filter { filter.isEmpty || model.projectPath($0.slug).localizedCaseInsensitiveContains(filter) }) { p in
-                    Toggle(isOn: Binding(get: { chosen.contains(p.slug) },
-                                         set: { if $0 { chosen.insert(p.slug) } else { chosen.remove(p.slug) } })) {
-                        (Text(p.title)
-                         + Text(p.clipsIncludingChildren > 0 ? "  \(p.clipsIncludingChildren)" : "").foregroundStyle(.secondary))
-                            .padding(.leading, CGFloat(p.depth) * 14)
-                    }
-                }
-            }
-            .frame(minHeight: 220)
-            HStack {
-                TextField("New project (use / to put it inside another)", text: $newTitle)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(addNew)
-                Button("Add", action: addNew).disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            ForEach(newTitles, id: \.self) { t in
-                HStack {
-                    Label("New: \(t)", systemImage: "folder.badge.plus")
-                    Button { newTitles.removeAll { $0 == t } } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain)
-                }.font(.callout)
-            }
-        }
-    }
-
-    private func addNew() {
-        let t = newTitle.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty, !newTitles.contains(t) else { return }
-        newTitles.append(t)
-        newTitle = ""
-    }
-}
-
-/// "Kingman Studios/Mask Projections" → {"title": "Mask Projections", "parent": slug-of-Kingman-Studios}
-/// Only existing parents are matched by title; otherwise the whole text is the title.
-@MainActor
-func newProjectSpec(_ text: String, projects: [Project]) -> [String: Any] {
-    let parts = text.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
-    if parts.count >= 2 {
-        let parentTitle = parts.dropLast().joined(separator: "/")
-        if let parent = projects.first(where: { $0.title.caseInsensitiveCompare(parentTitle) == .orderedSame || $0.slug == parentTitle }) {
-            return ["title": parts.last!, "parent": parent.slug]
-        }
-    }
-    return ["title": text]
 }
 
 /// "Add to Video" for anything that can be a moment: a transcript line, a

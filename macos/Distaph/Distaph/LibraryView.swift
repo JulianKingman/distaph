@@ -187,9 +187,7 @@ struct ClipDetailView: View {
     let close: () -> Void
     @State private var clip: ClipDetail?
     @State private var player = ClipPlayer()
-    @State private var editingProjects = false
-    @State private var chosen: Set<String> = []
-    @State private var newTitles: [String] = []
+    @State private var projectPicks: [ProjectPick] = []
     @State private var markIn: Double?
     @State private var markOut: Double?
 
@@ -280,17 +278,6 @@ struct ClipDetailView: View {
         }
         .task(id: model.revision) { await load() }
         .onDisappear { player.player.pause() }
-        .sheet(isPresented: $editingProjects) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Projects for this clip").font(.headline)
-                ProjectPicker(chosen: $chosen, newTitles: $newTitles)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { editingProjects = false }
-                    Button("Save") { editingProjects = false; Task { await saveProjects() } }.keyboardShortcut(.defaultAction)
-                }
-            }.padding().frame(width: 480, height: 480)
-        }
     }
 
     /// Pick any stretch while watching: mark where it starts and ends, then
@@ -333,17 +320,21 @@ struct ClipDetailView: View {
             if let a = c.clipAbout { Text(a).font(.title3.bold()) }
             ClipSummaryText(said: c.clipSummary, shows: c.clipShows ?? (c.clipAbout == nil ? c.visualSummary : nil))
                 .font(.callout)
-            HStack {
-                ForEach(c.projects, id: \.slug) { p in
-                    Text(model.projectPath(p.slug)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.tint.opacity(0.15), in: Capsule())
+            ProjectField(picks: Binding(get: { projectPicks }, set: { new in
+                let old = projectPicks
+                projectPicks = new
+                Task { await saveProjects(from: old, to: new) }
+            }))
+            if c.projects.isEmpty {
+                let chosen = Set(projectPicks.map(\.id))
+                let rest = suggestions(c).filter { !chosen.contains($0.id) }
+                if !rest.isEmpty {
+                    SuggestionLinks(items: rest) { p in
+                        let old = projectPicks
+                        projectPicks.append(p)
+                        Task { await saveProjects(from: old, to: projectPicks) }
+                    }
                 }
-                Button(c.projects.isEmpty ? "Add to Projects…" : "Edit…") {
-                    chosen = Set(c.projects.map(\.slug)); newTitles = []; editingProjects = true
-                }.buttonStyle(.link).font(.caption)
-            }
-            if !c.proposals.isEmpty, c.projects.isEmpty {
-                Text("Suggested: " + c.proposals.map { $0.title }.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(c.files, id: \.path) { f in
                 HStack {
@@ -365,21 +356,34 @@ struct ClipDetailView: View {
             let c = try await model.engine.call("library.clip", ["id": clipID], as: ClipDetail.self)
             let first = clip == nil
             clip = c
+            projectPicks = c.projects.map { .existing($0.slug) }
             player.load(c.playPath)
             if first, startAt > 0 || inSheet { player.play(from: startAt) }
         } catch { model.alert = error.localizedDescription }
     }
 
-    private func saveProjects() async {
-        guard let clip else { return }
-        let before = Set(clip.projects.map(\.slug))
-        for p in before.subtracting(chosen) {
-            await model.perform("inbox.unassign", ["clip_id": clip.id, "project": p], as: Nothing.self)
+    private func suggestions(_ c: ClipDetail) -> [SuggestionLinks.Item] {
+        c.proposals.map { s in
+            let pick = s.isNew != 0 ? ProjectPick(title: s.title, parent: model.existingParent(of: s.project))
+                                    : .existing(s.project)
+            return SuggestionLinks.Item(pick: pick, label: model.pickLabel(pick), reason: s.reason)
         }
-        let added = chosen.subtracting(before)
-        if !added.isEmpty || !newTitles.isEmpty {
-            await model.perform("inbox.assign", ["clip_ids": [clip.id], "projects": Array(added),
-                                                 "new_projects": newTitles.map { newProjectSpec($0, projects: model.projects) }],
+    }
+
+    /// Each change saves straight away (and Edit › Undo takes it back).
+    private func saveProjects(from old: [ProjectPick], to new: [ProjectPick]) async {
+        guard let clip else { return }
+        let kept = Set(new.map(\.id))
+        for p in old where !kept.contains(p.id) {
+            if let slug = p.slug {
+                await model.perform("inbox.unassign", ["clip_id": clip.id, "project": slug], as: Nothing.self)
+            }
+        }
+        let had = Set(old.map(\.id))
+        let added = new.filter { !had.contains($0.id) }
+        if !added.isEmpty {
+            await model.perform("inbox.assign", ["clip_ids": [clip.id], "projects": added.compactMap(\.slug),
+                                                 "new_projects": added.filter(\.isNew).map(\.newSpec)],
                                 as: AssignResult.self)
         }
     }

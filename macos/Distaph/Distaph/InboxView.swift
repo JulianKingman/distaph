@@ -1,5 +1,5 @@
 // The Inbox: everything that needs a decision from you. New footage grouped
-// into shoots (file each into projects with one click), clips with no date,
+// into shoots (file each into one or more projects), clips with no date,
 // possible duplicates, and identical copies.
 
 import AVKit
@@ -109,10 +109,8 @@ struct ShootCard: View {
     @Environment(AppModel.self) private var model
     let shoot: Shoot
     @Binding var preview: PreviewClip?
-    @State private var picked: Set<String> = []
-    @State private var choosing = false
-    @State private var chosen: Set<String> = []
-    @State private var newTitles: [String] = []
+    @State private var picks: [ProjectPick] = []
+    @State private var seeded = false
     @State private var working = false
     @State private var hovered: (id: String, t: Double)?
 
@@ -163,64 +161,47 @@ struct ShootCard: View {
                 Label("Process to get project suggestions — or choose yourself.", systemImage: "sparkles")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if !shoot.suggested.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                Text("Projects").foregroundStyle(.secondary).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Suggested").font(.caption.bold()).foregroundStyle(.secondary)
-                    FlowLayout(spacing: 6) {
-                        ForEach(shoot.suggested, id: \.project) { s in
-                            Toggle(isOn: Binding(get: { picked.contains(s.project) },
-                                                 set: { if $0 { picked.insert(s.project) } else { picked.remove(s.project) } })) {
-                                HStack(spacing: 4) {
-                                    if s.isNew { Image(systemName: "plus") }
-                                    if s.nearby { Image(systemName: "calendar") }
-                                    Text(s.isNew ? model.projectPath(parentSlug(s.project) ?? "").appendingSep + s.title : model.projectPath(s.project))
-                                }
-                            }
-                            .toggleStyle(.button)
-                            .help(s.reason + (s.isNew ? " (a new project)" : ""))
-                        }
+                    ProjectField(picks: $picks) { if !picks.isEmpty, !working { Task { await file() } } }
+                    let chosen = Set(picks.map(\.id))
+                    let rest = suggestions.filter { !chosen.contains($0.id) }
+                    if !rest.isEmpty {
+                        SuggestionLinks(items: rest) { p in picks.append(p) }
                     }
                 }
             }
             HStack {
-                Button("File in \(picked.count == 1 ? "This Project" : "These Projects")") { Task { await fileSuggested() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(picked.isEmpty || working)
-                Button("Choose Projects…") { choosing = true }
-                Spacer()
-                Button("No Project") { Task { await noProject() } }.disabled(working)
                 Button { Task { await model.askDelete(shoot.clips.map(\.id)) } } label: {
                     Image(systemName: "trash")
                 }
                 .disabled(working)
                 .help(shoot.clips.count == 1 ? "Move this clip's footage to the Trash"
                       : "Move these \(shoot.clips.count) clips' footage to the Trash")
+                Spacer()
+                Button("No Project") { Task { await noProject() } }
+                    .disabled(working)
+                    .help("None of the projects fit: take it out of the Inbox without filing it")
+                Button("File") { Task { await file() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(picks.isEmpty || working)
+                    .help("File \(shoot.clips.count == 1 ? "this clip" : "these \(shoot.clips.count) clips") in the projects above (⌘Return)")
             }
         }
-        .onAppear { if picked.isEmpty, let first = shoot.suggested.first { picked = [first.project] } }
-        .sheet(isPresented: $choosing) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("File \(shoot.clips.count) clip\(shoot.clips.count == 1 ? "" : "s") from \(shoot.folderLabel)").font(.headline)
-                ProjectPicker(chosen: $chosen, newTitles: $newTitles)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { choosing = false }
-                    Button("File") {
-                        choosing = false
-                        Task { await assign(Array(chosen), newTitles.map { newProjectSpec($0, projects: model.projects) }) }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(chosen.isEmpty && newTitles.isEmpty)
-                }
-            }
-            .padding().frame(width: 480, height: 480)
+        .onAppear {
+            guard !seeded else { return }
+            seeded = true
+            if let first = suggestions.first { picks = [first.pick] }
         }
     }
 
-    private func parentSlug(_ slug: String) -> String? {
-        guard let i = slug.lastIndex(of: "/") else { return nil }
-        let p = String(slug[..<i])
-        return model.projects.contains { $0.slug == p } ? p : nil
+    private var suggestions: [SuggestionLinks.Item] {
+        shoot.suggested.map { s in
+            let pick = s.isNew ? ProjectPick(title: s.title, parent: model.existingParent(of: s.project))
+                               : .existing(s.project)
+            return SuggestionLinks.Item(pick: pick, label: model.pickLabel(pick), reason: s.reason, nearby: s.nearby)
+        }
     }
 
     /// One clip: what it's about. Several: the folder (each clip's summary
@@ -253,19 +234,8 @@ struct ShootCard: View {
         preview = PreviewClip(id: c.id, title: c.about ?? c.name ?? c.path, start: t)
     }
 
-    private func fileSuggested() async {
-        var existing: [String] = []
-        var new: [[String: Any]] = []
-        for s in shoot.suggested where picked.contains(s.project) {
-            if s.isNew {
-                var spec: [String: Any] = ["title": s.title]
-                if let p = parentSlug(s.project) { spec["parent"] = p }
-                new.append(spec)
-            } else {
-                existing.append(s.project)
-            }
-        }
-        await assign(existing, new)
+    private func file() async {
+        await assign(picks.compactMap(\.slug), picks.filter(\.isNew).map(\.newSpec))
     }
 
     private func assign(_ projects: [String], _ new: [[String: Any]]) async {
@@ -280,10 +250,6 @@ struct ShootCard: View {
         defer { working = false }
         await model.perform("inbox.no_project", ["clip_ids": shoot.clips.map(\.id)], as: Nothing.self)
     }
-}
-
-private extension String {
-    var appendingSep: String { isEmpty ? "" : self + " › " }
 }
 
 // MARK: Undated
