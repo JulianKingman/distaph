@@ -3,7 +3,7 @@
 import os
 
 from common import playable_path, source_for, sources, thumbs_dir
-from engine import summaries
+from engine import suggestions, summaries
 
 
 def thumb_url(cfg, clip_id: str) -> str | None:
@@ -108,9 +108,7 @@ def pending(conn, cfg, embedder: str | None) -> dict:
         "caption": q("SELECT count(*) FROM clip WHERE removed_at IS NULL "
                      "AND id NOT IN (SELECT DISTINCT clip_id FROM keyframe)"),
         "summarize": len(summaries.stale(conn)),
-        "suggest": q("SELECT count(*) FROM clip WHERE removed_at IS NULL "
-                     "AND reviewed_at IS NULL AND id NOT IN (SELECT clip_id FROM clip_project) "
-                     "AND suggested_at IS NULL"),
+        "suggest": suggestions.stale_count(conn),
     }
     if embedder:
         out["index"] = q(

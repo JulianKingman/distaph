@@ -1,6 +1,6 @@
 # 10 — Undo, deleting footage, and project descriptions
 
-Status: proposed, waiting for your OK.
+Status: approved 2026-12-18 and built.
 
 ## 1. Undo (⌘Z) and Redo (⇧⌘Z)
 
@@ -30,11 +30,18 @@ Redo works the same way.
 
 The undo list lasts until you quit. It isn't saved.
 
-**Getting a file back from the Trash:** Distaph remembers each binned file's
-quick fingerprint. On undo it looks in the Trash of the drive the file came
-from, finds the file with that fingerprint (macOS may have renamed it, e.g.
-"clip 2.mov"), and moves it back. If the Trash was emptied, or the drive isn't
-connected, undo says so and changes nothing.
+**Getting a file back from the Trash:** macOS's `trash` tool says where it put
+each file (it may rename it, e.g. "clip 2.mov"). Distaph remembers that and
+the file's quick fingerprint; undo checks the file there is the same one and
+moves it back. Distaph can't look around inside the Trash (macOS keeps it
+private), so it relies on that remembered spot. If the Trash was emptied, or
+the drive isn't connected, undo says so and changes nothing.
+
+**How changes are recorded:** the method from sqlite.org's "Automatic
+Undo/Redo Using SQLite": temporary triggers on the app's own database
+connection write the SQL that puts each changed row back. Only the columns a
+command changed are put back, so work a background job did meanwhile is
+kept.
 
 ## 2. Deleting footage
 
@@ -49,10 +56,8 @@ panel, and on Inbox cards (for a whole shoot, or one clip).
 - A clip used in a video can't be deleted. The message names the video.
 - The drive must be connected (the files have to actually go to the Trash).
   If it isn't, the message says which drive to plug in.
-- If you later put a file back from the Trash yourself in Finder, it stays
-  hidden (same as duplicates today). Undo in Distaph is the way to bring it
-  back. *Question: do you want a "Deleted" view to bring clips back after
-  quitting, or is that overkill?*
+- If you put a file back from the Trash yourself in Finder, what happens
+  doesn't matter (your call): it stays hidden. No "Deleted" view.
 
 This reuses the code that already bins duplicates.
 
@@ -78,3 +83,38 @@ Proposal:
 3. Later, once more clips are filed: a "Draft description" button on a
    project, which has the local model write one from the summaries of the
    clips in it, for you to edit and save. Never saved without you seeing it.
+
+## 4. Smarter suggestions
+
+Asked for on 2026-12-18: suggestions weren't matching well, and should take
+nearby footage into account. What was wrong: the model was given only project
+names (most descriptions were empty), was told folder names were strong clues
+(in your archive they're storage folders like `0a`), was asked for one to
+three projects (so it padded the list with broad areas like Personal and
+Crypto), and never looked again once a clip had a suggestion.
+
+Now (engine/suggestions.py):
+
+- **Nearby in time.** Projects that footage filmed within 3 days of a shoot
+  is in. Shown in the Inbox at once (with a calendar mark, "2 clips filmed
+  within 1 day of this are here"), and told to the model.
+- **Mentioned by name.** A project's name, the names it's also called, and
+  any word of its name that isn't an ordinary English word (checked against
+  the Mac's dictionary), e.g. "charango", "Lucidbox". Shown in the Inbox at
+  once and told to the model.
+- **Learning from filing.** Each project in the list comes with the titles of
+  up to 3 clips already filed in it.
+- **Summaries first.** The model reads the clips' summaries (about / said /
+  shows), then transcript excerpts and frame descriptions.
+- **Fewer, better picks.** Asked for projects that clearly fit, usually one;
+  to prefer the most specific project over a broad area; that dormant
+  projects rarely get footage.
+- **Asked again when the question changes.** A fingerprint of what the model
+  was asked is kept per clip. Filing something nearby, a new summary, or a
+  changed description makes those shoots wait for the next Process. Examples
+  of filed clips are left out of the fingerprint, so one filing doesn't
+  re-ask about everything.
+
+Tried on your library (a copy): the photo booth clips went from "Lucid Box,
+Personal, Crypto" and "Music, Personal, Misc" to just "Lucid Box"; the
+charango clips to just "Charango Restoration".

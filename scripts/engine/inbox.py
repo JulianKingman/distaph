@@ -58,6 +58,9 @@ def shoots(conn, cfg) -> list[dict]:
     for r in conn.execute("SELECT * FROM proposal"):
         proposals[r["clip_id"]].append(dict(r))
     titles = {r["slug"]: r["title"] for r in conn.execute("SELECT slug, title FROM project")}
+    from engine import suggestions  # it uses shoot_key from here
+    filed = suggestions.filed_days(conn)
+    terms = suggestions.name_terms(conn)
 
     out = []
     for key, members in groups.items():
@@ -71,8 +74,21 @@ def shoots(conn, cfg) -> list[dict]:
         suggested = [{"project": slug,
                       "title": titles.get(slug, info[slug]["title"]),
                       "is_new": bool(info[slug]["is_new"]) and slug not in titles,
-                      "reason": reasons[slug], "clips": n}
+                      "reason": reasons[slug], "clips": n, "nearby": False}
                      for slug, n in votes.most_common()]
+        # Projects named in the clips, and projects that footage filmed within
+        # a few days is in: offered straight away, without the model.
+        for m in suggestions.mentioned(terms, suggestions.shoot_text(conn, members)):
+            if m["project"] not in {s["project"] for s in suggested}:
+                suggested.append({"project": m["project"],
+                                  "title": titles.get(m["project"], m["project"]),
+                                  "is_new": False, "reason": f"Mentioned by name: “{m['term']}”",
+                                  "clips": len(members), "nearby": False})
+        for n in suggestions.nearby(filed, None if day == "undated" else day,
+                                    exclude={s["project"] for s in suggested}):  # noqa
+            suggested.append({"project": n["project"], "title": titles.get(n["project"], n["project"]),
+                              "is_new": False, "reason": suggestions.nearby_reason(n),
+                              "clips": len(members), "nearby": True})
         src = source_for(cfg, members[0]["path"])
         rel = folder
         if src and folder.startswith(src["path"]):
@@ -82,7 +98,7 @@ def shoots(conn, cfg) -> list[dict]:
                     "day": None if day == "undated" else day,
                     "clips": [clip_card(conn, cfg, c) for c in members],
                     "suggested": suggested,
-                    "waiting_for_suggestion": not suggested})
+                    "waiting_for_suggestion": not votes})
     out.sort(key=lambda s: (s["day"] or "9999", s["folder"]))
     return out
 

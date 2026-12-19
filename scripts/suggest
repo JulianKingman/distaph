@@ -7,10 +7,12 @@
 
 Per specs/09-native-app.md: works a **shoot** at a time (clips from the same
 folder and day usually belong together). The local vision-language model
-(config [models].vlm, Qwen2.5-VL) reads your project list, the folder and file
-names, what's said (transcripts) and what's seen (keyframe captions), and
-names up to three projects with a reason each — or a new project when none
-fits. Suggestions are stored for the Inbox; nothing is decided here.
+(config [models].vlm, Qwen2.5-VL) is asked what engine/suggestions.py puts
+together (projects with examples, projects filed nearby in time, summaries,
+transcripts, frame descriptions) and names up to three projects with a
+reason each — or a new project when none fits. A shoot is asked again when
+its question changes. Suggestions are stored for the Inbox; nothing is
+decided here.
 
 Usage: scripts/suggest [--config PATH] [--db PATH] [--progress] [--json]
 """
@@ -19,41 +21,12 @@ import argparse
 import json
 import re
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Progress, die, load_config, now_iso, open_db, transaction
-from engine.inbox import shoot_key
+from engine import suggestions
 from engine.projects import ProjectError, slug_for
-
-MAX_SAID_CHARS = 2400
-MAX_SEEN_LINES = 12
-PROMPT = """You sort video footage into the owner's projects.
-
-PROJECTS (slug — name — notes):
-{projects}
-
-A SHOOT (clips filmed together):
-Folder: {folder}
-Date: {day}
-Files: {files}
-
-What is SAID in the clips (transcript excerpts):
-{said}
-
-What is SEEN in the clips (frame descriptions):
-{seen}
-
-Which projects does this footage belong to? Use the folder and file names as
-strong clues. Answer with JSON only, no other text, in this shape:
-{{"projects": [{{"slug": "<a slug from the list>", "reason": "<one short sentence>"}}],
-  "new_project": null}}
-List one to three projects, best first. If none of the projects fits, leave
-"projects" empty and set "new_project" to {{"name": "<short name>",
-"parent": "<a slug from the list, or null>", "reason": "<one short sentence>"}}.
-"""
-
 
 def vlm_model(cfg: dict) -> str:
     model = cfg.get("models", {}).get("vlm")
@@ -80,27 +53,6 @@ def first_json_object(text: str) -> dict:
     raise ValueError(f"no JSON in the model's answer: {text[:200]!r}")
 
 
-def shoot_context(conn, members: list[dict]) -> dict:
-    said, seen = [], []
-    budget = MAX_SAID_CHARS
-    for c in members:
-        text = " ".join(r["text"] for r in conn.execute(
-            "SELECT text FROM segment WHERE clip_id = ? ORDER BY idx", (c["id"],)))
-        if text and budget > 0:
-            excerpt = text[: max(200, budget // max(1, len(members)))]
-            said.append(f"- {c['source_name']}: {excerpt}")
-            budget -= len(excerpt)
-        if c["visual_summary"]:
-            seen.append(f"- {c['source_name']}: {c['visual_summary']}")
-        elif len(seen) < MAX_SEEN_LINES:
-            kf = conn.execute("SELECT caption FROM keyframe WHERE clip_id = ? "
-                              "ORDER BY t LIMIT 1", (c["id"],)).fetchone()
-            if kf:
-                seen.append(f"- {c['source_name']}: {kf['caption']}")
-    return {"said": "\n".join(said) or "(nothing transcribed)",
-            "seen": "\n".join(seen[:MAX_SEEN_LINES]) or "(no frame descriptions yet)"}
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--config")
@@ -115,13 +67,7 @@ def main():
 
     projects = {r["slug"]: dict(r) for r in conn.execute(
         "SELECT slug, title, notes FROM project ORDER BY slug")}
-    clips = [dict(r) for r in conn.execute(
-        "SELECT * FROM clip WHERE removed_at IS NULL AND reviewed_at IS NULL "
-        "AND suggested_at IS NULL AND id NOT IN (SELECT clip_id FROM clip_project) "
-        "ORDER BY capture_date, source_name")]
-    shoots = defaultdict(list)
-    for c in clips:
-        shoots[shoot_key(c)].append(c)
+    shoots = [q for q in suggestions.questions(conn) if q["stale"]]
 
     report = {"model": model_repo, "shoots": [], "errors": []}
     progress = Progress(args.progress, len(shoots), "suggest")
@@ -130,19 +76,10 @@ def main():
         from mlx_vlm.prompt_utils import apply_chat_template
         model, processor = load(model_repo)
 
-    project_lines = "\n".join(
-        f"- {p['slug']} — {p['title']}" + (f" — {p['notes']}" if p["notes"] else "")
-        for p in projects.values()) or "(no projects yet)"
-
-    for key, members in shoots.items():
+    for q in shoots:
+        key, members, prompt = q["key"], q["members"], q["prompt"]
         folder, day = key.split("|")
-        progress.item(f"{Path(folder).name} {day}")
-        ctx = shoot_context(conn, members)
-        prompt = PROMPT.format(
-            projects=project_lines, folder=folder, day=day,
-            files=", ".join(c["source_name"] for c in members[:15])
-                  + (f" and {len(members) - 15} more" if len(members) > 15 else ""),
-            **ctx)
+        progress.item(f"{members[0]['source_name']} {day}")
         try:
             chat = apply_chat_template(processor, model.config, prompt, num_images=0)
             r = generate(model, processor, chat, max_tokens=300, temperature=0.0,
@@ -178,7 +115,8 @@ def main():
                         "INSERT INTO proposal (clip_id, project, title, is_new, reason, "
                         "model, created_at) VALUES (?,?,?,?,?,?,?)",
                         (c["id"], slug, title, is_new, reason, model_repo, now))
-                conn.execute("UPDATE clip SET suggested_at = ? WHERE id = ?", (now, c["id"]))
+                conn.execute("UPDATE clip SET suggested_at = ?, suggest_input_hash = ? "
+                             "WHERE id = ?", (now, q["hash"], c["id"]))
         report["shoots"].append({"shoot": key, "clips": len(members),
                                  "suggested": [p[0] for p in picks]})
         progress.step()

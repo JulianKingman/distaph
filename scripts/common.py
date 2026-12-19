@@ -225,9 +225,10 @@ def open_db(cfg: dict, db_override: str | None = None) -> sqlite3.Connection:
 
 
 def _add_clip_summary_columns(conn):
-    """Libraries made before clip summaries lack two of their columns."""
+    """Libraries made before clip summaries (and smarter suggestions) lack
+    some of their columns."""
     cols = [r[1] for r in conn.execute("PRAGMA table_info(clip)")]
-    for col in ("clip_about", "clip_shows"):
+    for col in ("clip_about", "clip_shows", "suggest_input_hash"):
         if cols and col not in cols:
             conn.execute(f"ALTER TABLE clip ADD COLUMN {col} TEXT")
 

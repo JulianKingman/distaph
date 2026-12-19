@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS clip (
     transcribed_at TEXT,
     transcribe_gen INTEGER NOT NULL DEFAULT 0,
     suggested_at  TEXT,               -- project suggestion attempted (scripts/suggest)
+    suggest_input_hash TEXT,          -- fingerprint of what the suggester was asked (engine/suggestions.py)
     reviewed_at   TEXT,               -- project question answered in the Inbox
     removed_at    TEXT,               -- a duplicate you removed (files in the Trash)
     merged_into   TEXT                -- the clip you kept instead

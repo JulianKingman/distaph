@@ -114,9 +114,23 @@ def delete(conn, slug: str) -> None:
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.S)
 
 
+def vault_notes(text: str, aliases: str) -> str | None:
+    """A project note's own words (everything but the frontmatter and the
+    heading), plus the names it's also called."""
+    body = FRONTMATTER_RE.sub("", text, count=1)
+    lines = [l.strip() for l in body.splitlines()
+             if l.strip() and not l.startswith("# ")]
+    parts = [" ".join(lines)] if lines else []
+    if aliases:
+        parts.append(f"Also called: {aliases}")
+    return "\n".join(parts) or None
+
+
 def import_vault(conn, vault: Path) -> list[str]:
-    """One-time import of the old vault's project notes (vault/projects/**.md):
-    slug from frontmatter, title from the first heading, aliases as notes."""
+    """Bring in the old vault's project notes (vault/projects/**.md): slug from
+    frontmatter, title from the first heading, the note's text and aliases as
+    the description. A description already written in the app is kept; one
+    that's only the aliases (from an earlier import) is filled in."""
     added = []
     for f in sorted((vault / "projects").rglob("*.md"),
                     key=lambda f: (len(f.relative_to(vault / "projects").parts), str(f))):
@@ -133,9 +147,11 @@ def import_vault(conn, vault: Path) -> list[str]:
         aliases = meta.get("aliases", "").strip("[]").replace('"', "").strip()
         before = conn.execute("SELECT 1 FROM project WHERE slug = ?", (slug,)).fetchone()
         ensure(conn, slug, title)
-        if aliases:
-            conn.execute("UPDATE project SET notes = coalesce(notes, ?) WHERE slug = ?",
-                         (f"Also called: {aliases}", slug))
+        notes = vault_notes(text, aliases)
+        if notes:
+            conn.execute("UPDATE project SET notes = ? WHERE slug = ? AND "
+                         "(notes IS NULL OR notes = '' OR notes = ?)",
+                         (notes, slug, f"Also called: {aliases}"))
         if not before:
             added.append(slug)
     return added

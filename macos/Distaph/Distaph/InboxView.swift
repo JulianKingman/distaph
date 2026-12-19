@@ -162,7 +162,8 @@ struct ShootCard: View {
             if shoot.waitingForSuggestion {
                 Label("Process to get project suggestions — or choose yourself.", systemImage: "sparkles")
                     .font(.callout).foregroundStyle(.secondary)
-            } else {
+            }
+            if !shoot.suggested.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Suggested").font(.caption.bold()).foregroundStyle(.secondary)
                     FlowLayout(spacing: 6) {
@@ -171,6 +172,7 @@ struct ShootCard: View {
                                                  set: { if $0 { picked.insert(s.project) } else { picked.remove(s.project) } })) {
                                 HStack(spacing: 4) {
                                     if s.isNew { Image(systemName: "plus") }
+                                    if s.nearby { Image(systemName: "calendar") }
                                     Text(s.isNew ? model.projectPath(parentSlug(s.project) ?? "").appendingSep + s.title : model.projectPath(s.project))
                                 }
                             }

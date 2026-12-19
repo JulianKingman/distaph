@@ -45,7 +45,7 @@ def test_import_vault_projects(lib, tmp_path):
     vp = tmp_path / "vault" / "projects"
     (vp / "kingman-studios").mkdir(parents=True)
     (vp / "kingman-studios.md").write_text("---\ntype: project\nslug: kingman-studios\n---\n"
-                                           "# Kingman Studios\n")
+                                           "# Kingman Studios\nDad's art projects.\n")
     (vp / "kingman-studios" / "mask.md").write_text(
         '---\nslug: kingman-studios/mask-projections\nparent: kingman-studios\n'
         'aliases: ["mask projector"]\n---\n# Mask Projections\n')
@@ -54,7 +54,12 @@ def test_import_vault_projects(lib, tmp_path):
     p = {r["slug"]: r for r in projects.list_all(conn)}
     assert p["kingman-studios/mask-projections"]["title"] == "Mask Projections"
     assert "mask projector" in p["kingman-studios/mask-projections"]["notes"]
+    assert p["kingman-studios"]["notes"] == "Dad's art projects."
     assert projects.import_vault(conn, tmp_path / "vault") == []
+    # a description written in the app isn't replaced by a later import
+    projects.set_notes(conn, "kingman-studios", "My own words")
+    projects.import_vault(conn, tmp_path / "vault")
+    assert {r["slug"]: r for r in projects.list_all(conn)}["kingman-studios"]["notes"] == "My own words"
 
 
 def test_videos_only_hold_real_moments_and_export_a_timeline(lib):

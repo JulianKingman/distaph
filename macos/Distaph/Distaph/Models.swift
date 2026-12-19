@@ -194,6 +194,8 @@ struct Suggestion: Decodable, Hashable {
     let isNew: Bool
     let reason: String
     let clips: Int
+    /// Offered because footage filmed within a few days is in this project.
+    let nearby: Bool
 }
 
 struct UndatedItem: Decodable, Identifiable {
