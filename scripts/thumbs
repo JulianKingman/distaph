@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Progress, load_config, open_db, playable_path, thumbs_dir
-from engine.media import make_strip, make_thumbnail, thumbnail_time
+from engine.media import last_frame_time, make_strip, make_thumbnail, thumbnail_time
 
 
 def main():
@@ -50,7 +50,9 @@ def main():
             try:
                 thumb, strip = out_dir / f"{r['id']}.jpg", out_dir / f"{r['id']}.strip.jpg"
                 if args.clip_ids or not thumb.exists():
-                    make_thumbnail(Path(path), thumbnail_time(r["duration_s"]), thumb)
+                    t = min(thumbnail_time(r["duration_s"]),
+                            last_frame_time(Path(path), r["duration_s"]))
+                    make_thumbnail(Path(path), t, thumb)
                     report["made"] += 1
                 if args.clip_ids or not strip.exists():
                     make_strip(Path(path), r["duration_s"], strip)

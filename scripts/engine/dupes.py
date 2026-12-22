@@ -50,14 +50,22 @@ def ensure_signature(conn, clip: dict) -> str | None:
 def find(conn, progress=None) -> dict:
     report = {"pairs": [], "checked": 0, "waiting_for_offline": 0, "errors": []}
     pairs = candidate_pairs(conn)
+    failed: set[str] = set()  # reported once, not once per pair it's in
     for i, (a, b) in enumerate(pairs):
         if progress:
             progress(i, len(pairs), f"{a['id']} / {b['id']}")
-        try:
-            sa, sb = ensure_signature(conn, a), ensure_signature(conn, b)
-        except RuntimeError as e:
-            report["errors"].append({"clip_id": f"{a['id']} / {b['id']}", "error": str(e)})
+        if a["id"] in failed or b["id"] in failed:
             continue
+        sigs = []
+        for c in (a, b):
+            try:
+                sigs.append(ensure_signature(conn, c))
+            except RuntimeError as e:
+                failed.add(c["id"])
+                report["errors"].append({"clip_id": c["id"], "error": str(e)})
+        if len(sigs) < 2:
+            continue
+        sa, sb = sigs
         if sa is None or sb is None:
             report["waiting_for_offline"] += 1
             continue

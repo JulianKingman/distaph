@@ -70,6 +70,35 @@ def probe_facts(probe: dict) -> dict:
     }
 
 
+def last_frame_time(path: Path, duration_s: float | None) -> float:
+    """When the last picture frame starts, in seconds.
+
+    A clip's stored length is the file's, which is the longer of its picture
+    and its sound; phone clips often carry sound for up to a second after the
+    last picture. A frame asked for past this time doesn't exist (ffmpeg
+    quietly gives nothing), so every frame grab is held to it.
+
+    Reads only the stored frame times (packets) near the end, no decoding:
+    under a second even for an 8 GB file. If the picture ends before that
+    stretch, the whole file is read."""
+    def frame_starts(interval: list[str]) -> list[float]:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", *interval,
+             "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True)
+        if out.returncode != 0:
+            raise RuntimeError(f"couldn't read frame times: {out.stderr.strip()[-300:]}")
+        return [float(x) for x in re.findall(r"^\s*([0-9.]+)", out.stdout, re.M)]
+
+    starts = frame_starts(["-read_intervals", f"{max(0.0, (duration_s or 0) - 5):.3f}%"])
+    if not starts:
+        starts = frame_starts([])
+    if not starts:
+        raise RuntimeError("the file has no picture frames")
+    # Rounded down, so ffmpeg asked for this moment still lands on the frame.
+    return int(max(starts) * 1000) / 1000
+
+
 def thumbnail_time(duration_s: float | None) -> float:
     if not duration_s:
         return 0.0
@@ -88,7 +117,7 @@ def make_thumbnail(path: Path, t: float, dest: Path, width: int = 480) -> None:
          "-q:v", "5", str(tmp)],
         capture_output=True, text=True)
     if out.returncode != 0 or not tmp.exists():
-        raise RuntimeError(f"thumbnail failed at t={t}: {out.stderr.strip()[-300:]}")
+        raise RuntimeError(f"thumbnail failed at t={t}: {no_frame_reason(out.stderr)}")
     tmp.replace(dest)
 
 
@@ -99,10 +128,17 @@ STRIP_FRAMES = 20
 STRIP_W, STRIP_H = 256, 144
 
 
-def strip_times(duration_s: float | None, n: int = STRIP_FRAMES) -> list[float]:
-    """The middle of each of n equal slices of the clip."""
+def strip_times(duration_s: float | None, last_frame: float,
+                n: int = STRIP_FRAMES) -> list[float]:
+    """The middle of each of n equal slices of the clip, none later than the
+    last picture frame."""
     d = duration_s or 0.0
-    return [round(d * (i + 0.5) / n, 3) for i in range(n)]
+    return [min(round(d * (i + 0.5) / n, 3), last_frame) for i in range(n)]
+
+
+def no_frame_reason(stderr: str) -> str:
+    """ffmpeg exits cleanly when there's no frame at the moment asked for."""
+    return stderr.strip()[-300:] or "ffmpeg gave no frame"
 
 
 def make_strip(path: Path, duration_s: float | None, dest: Path) -> None:
@@ -119,7 +155,7 @@ def make_strip(path: Path, duration_s: float | None, dest: Path) -> None:
     import tempfile
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp.jpg")
-    times = strip_times(duration_s)
+    times = strip_times(duration_s, last_frame_time(path, duration_s))
     cell = (f"scale={STRIP_W}:{STRIP_H}:force_original_aspect_ratio=increase:out_range=full,"
             f"crop={STRIP_W}:{STRIP_H},setsar=1,format=yuvj420p")
     with tempfile.TemporaryDirectory(prefix="distaph-strip-") as work:
@@ -138,7 +174,7 @@ def make_strip(path: Path, duration_s: float | None, dest: Path) -> None:
                 if out.returncode != 0 or frame.exists():
                     break
             if out.returncode != 0 or not frame.exists():
-                raise RuntimeError(f"scrub strip failed at t={t}: {out.stderr.strip()[-300:]}")
+                raise RuntimeError(f"scrub strip failed at t={t}: {no_frame_reason(out.stderr)}")
         out = subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-i", f"{work}/f%02d.jpg",
              "-vf", f"tile={len(times)}x1", "-frames:v", "1", "-q:v", "6", str(tmp)],
@@ -162,7 +198,7 @@ def frame_dhash(path: Path, t: float) -> int:
     px = out.stdout
     if out.returncode != 0 or len(px) < 72:
         raise RuntimeError(f"frame hash failed at t={t}: "
-                           f"{out.stderr.decode(errors='replace').strip()[-200:]}")
+                           f"{no_frame_reason(out.stderr.decode(errors='replace'))}")
     bits = 0
     for row in range(8):
         for col in range(8):
@@ -171,8 +207,11 @@ def frame_dhash(path: Path, t: float) -> int:
 
 
 def signature(path: Path, duration_s: float) -> str:
-    """Frame hashes at fixed fractions of the clip, as 'hex,hex,...'."""
-    return ",".join(f"{frame_dhash(path, round(duration_s * f, 2)):016x}"
+    """Frame hashes at fixed fractions of the clip, as 'hex,hex,...'. A point
+    past the last picture frame (sound runs on after the picture) takes the
+    last frame instead."""
+    last = last_frame_time(path, duration_s)
+    return ",".join(f"{frame_dhash(path, min(round(duration_s * f, 2), last)):016x}"
                     for f in SIGNATURE_POINTS)
 
 

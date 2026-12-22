@@ -31,12 +31,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Progress, die, load_config, open_db, playable_path
+from engine.media import last_frame_time
 
 SCENE_THRESHOLD = 0.35
 INTERVAL_S = 30.0
 FIRST_FRAME_S = 5.0
 MAX_FRAMES = 24
 NUDGE_S = 2.0     # retry offset for a bad frame (aim-blur/black passes quickly)
+END_MARGIN_S = 0.5  # skip the last moments of a clip (often the stop-recording fumble)
 MIN_LUMA = 20.0   # YAVG below this = near-black; VLM collapses on those.
                   # Limited-range video puts black at Y=16, so the floor sits
                   # above 16 — 10 silently never fired on real footage.
@@ -169,13 +171,17 @@ def main():
         path = Path(found)
         t0 = time.time()
         try:
-            times, method = keyframe_times(path, clip["duration_s"])
+            # Held to the picture, which can end before the sound does.
+            last = last_frame_time(path, clip["duration_s"])
+            times, method = keyframe_times(path, last)
+            # A clip under a second has no end to trim: any frame will do.
+            latest = last - END_MARGIN_S if last >= 2 * END_MARGIN_S else last
             kept_times, captions, skipped = [], [], []
             with tempfile.TemporaryDirectory() as tmp:
                 for t in times:
                     last_err = None
                     for attempt in (t, round(t + NUDGE_S, 2)):
-                        if attempt > clip["duration_s"] - 0.5 or attempt in kept_times:
+                        if attempt > latest or attempt in kept_times:
                             continue
                         frame = Path(tmp) / f"{attempt}.png"
                         try:
@@ -192,7 +198,8 @@ def main():
                     if last_err:
                         skipped.append(last_err)
             if not captions:
-                raise RuntimeError(f"no frame produced a caption; {skipped}")
+                raise RuntimeError("no frame produced a caption; "
+                                   + ("; ".join(skipped) or "no moment to describe"))
             # First sentence of each caption only: feeding 20+ full paragraphs
             # from a long clip collapses the model the same way bad frames do.
             gist = [re.split(r"(?<=[.!?])\s", c.replace("\n", " "))[0]
