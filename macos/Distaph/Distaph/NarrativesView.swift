@@ -7,6 +7,7 @@ import SwiftUI
 struct NarrativesView: View {
     @Environment(AppModel.self) private var model
     @State private var narratives: [NarrativeSummary] = []
+    @State private var loaded = false
     @State private var selected: String?
     @State private var creating = false
     @State private var newTitle = ""
@@ -15,40 +16,30 @@ struct NarrativesView: View {
 
     var body: some View {
         HSplitView {
-            List(selection: $selected) {
-                let suggested = narratives.filter { $0.status == "suggested" }
-                if !suggested.isEmpty {
-                    Section("Suggested") {
-                        ForEach(suggested) { row($0) }
-                    }
-                }
-                Section(suggested.isEmpty ? "" : "Narratives") {
-                    ForEach(narratives.filter { $0.status == "kept" }) { row($0) }
-                }
-                let dismissed = narratives.filter { $0.status == "dismissed" }
-                if !dismissed.isEmpty {
-                    Section(isExpanded: $showDismissed) {
-                        ForEach(dismissed) { row($0) }
-                    } header: { Text("Dismissed (\(dismissed.count))") }
-                }
-            }
-            .listStyle(.sidebar)
-            .frame(minWidth: 200, idealWidth: 240, maxWidth: 320)
-            .safeAreaInset(edge: .bottom) {
-                Button { creating = true } label: { Label("New Narrative", systemImage: "plus") }
-                    .buttonStyle(.borderless).padding(8).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            list
+                .frame(minWidth: 220, idealWidth: 260, maxWidth: 360)
             Group {
                 if let selected {
                     NarrativeEditor(narrativeID: selected).id(selected)
-                } else {
-                    ContentUnavailableView("No narrative selected", systemImage: "point.3.connected.trianglepath.dotted",
+                } else if loaded {
+                    ContentUnavailableView(narratives.isEmpty ? "No narratives yet" : "No narrative selected",
+                                           systemImage: "point.3.connected.trianglepath.dotted",
                                            description: Text("A narrative is the meaning running through a series of events, which can change as more happens. Make one, then add moments to it from the Library or a video."))
+                } else {
+                    Color.clear
                 }
             }
-            .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            // Small on purpose: the window counts the sidebar's width twice, so
+            // in the smallest window this still gets about 540, and more would
+            // push the page off both edges.
+            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Narratives")
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button { creating = true } label: { Label("New Narrative", systemImage: "plus").labelStyle(.titleAndIcon) }
+            }
+        }
         .task(id: model.revision) { await load() }
         .alert("New narrative", isPresented: $creating) {
             TextField("Title", text: $newTitle)
@@ -59,8 +50,9 @@ struct NarrativesView: View {
             get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), presenting: confirmDelete) { n in
             Button("Delete “\(n.title)”", role: .destructive) {
                 Task {
-                    await model.perform("narratives.delete", ["id": n.id], as: Nothing.self)
-                    if selected == n.id { selected = nil }
+                    guard await model.perform("narratives.delete", ["id": n.id], as: Nothing.self) != nil else { return }
+                    narratives.removeAll { $0.id == n.id }
+                    selectFirstIfNeeded()
                 }
             }
         } message: { n in
@@ -70,11 +62,42 @@ struct NarrativesView: View {
         }
     }
 
+    private func with(_ status: String) -> [NarrativeSummary] { narratives.filter { $0.status == status } }
+
+    private var list: some View {
+        List(selection: $selected) {
+            let kept = with("kept"), suggested = with("suggested"), dismissed = with("dismissed")
+            Section("Yours") {
+                if kept.isEmpty, loaded {
+                    Text(suggested.isEmpty ? "Start one with New Narrative." : "Keep a suggestion, or start your own.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .selectionDisabled()
+                }
+                ForEach(kept) { row($0) }
+            }
+            if !suggested.isEmpty {
+                Section("Suggested (\(suggested.count))") {
+                    ForEach(suggested) { row($0) }
+                }
+            }
+            if !dismissed.isEmpty {
+                DisclosureGroup("Dismissed (\(dismissed.count))", isExpanded: $showDismissed) {
+                    ForEach(dismissed) { row($0) }
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func row(_ n: NarrativeSummary) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(n.title).foregroundStyle(n.status == "dismissed" ? .secondary : .primary)
+            Text(n.title).fontWeight(.medium).foregroundStyle(n.status == "dismissed" ? .secondary : .primary)
+            if let meaning = n.meaning, !meaning.isEmpty {
+                Text(meaning).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }
             Text(summary(n)).font(.caption).foregroundStyle(.secondary)
         }
+        .padding(.vertical, 3)
         .tag(n.id)
         .contextMenu { Button("Delete…", role: .destructive) { confirmDelete = n } }
     }
@@ -87,8 +110,19 @@ struct NarrativesView: View {
     }
 
     private func load() async {
-        do { narratives = try await model.engine.call("narratives.list", as: [NarrativeSummary].self) }
-        catch { model.alert = error.localizedDescription }
+        do {
+            let fresh = try await model.engine.call("narratives.list", as: [NarrativeSummary].self)
+            guard !Task.isCancelled else { return }
+            narratives = fresh
+            loaded = true
+            selectFirstIfNeeded()
+        } catch { model.alert = error.localizedDescription }
+    }
+
+    /// Open the first narrative when none is open, or the open one is gone.
+    private func selectFirstIfNeeded() {
+        if let selected, narratives.contains(where: { $0.id == selected }) { return }
+        selected = (with("kept").first ?? with("suggested").first)?.id
     }
 
     private func create() async {
@@ -109,21 +143,25 @@ struct NarrativeEditor: View {
     /// A turn was just marked: offer to revisit what it means.
     @State private var askRevisit = false
     @FocusState private var meaningFocused: Bool
+    @State private var overMeaning = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let n = narrative {
                 TextField("Title", text: $title).font(.title2.bold()).textFieldStyle(.plain)
                     .onSubmit { Task { await save() } }
-                if n.status != "kept" { suggestionBanner(n) }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("What it means").font(.caption.bold()).foregroundStyle(.secondary)
-                    TextField("What these events mean, as of now", text: $meaning, axis: .vertical)
-                        .lineLimit(2...8).textFieldStyle(.roundedBorder)
-                        .focused($meaningFocused)
-                        .onSubmit { Task { await save() } }
-                        .onChange(of: meaningFocused) { _, focused in if !focused { Task { await save() } } }
-                }
+                // Reads as a statement; the box appears when you point at it.
+                TextField("What these events mean, as of now", text: $meaning, axis: .vertical)
+                    .font(.title3).lineLimit(1...8).textFieldStyle(.plain)
+                    .focused($meaningFocused)
+                    .onSubmit { Task { await save() } }
+                    .onChange(of: meaningFocused) { _, focused in if !focused { Task { await save() } } }
+                    .padding(6)
+                    .background(.quaternary.opacity(overMeaning || meaningFocused ? 0.6 : 0), in: .rect(cornerRadius: 6))
+                    .padding(-6)
+                    .onHover { overMeaning = $0 }
+                    .help("What it means. Click to edit.")
+                if n.status != "kept" { suggestionStrip(n).padding(.top, 4) }
                 if askRevisit {
                     HStack {
                         Image(systemName: "arrow.turn.up.right")
@@ -142,15 +180,24 @@ struct NarrativeEditor: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                List {
-                    ForEach(n.moments) { m in
-                        MomentCard(item: m, play: { from in
-                            preview = PreviewClip(id: m.clipId, title: m.title, start: from)
-                        }, remove: {
-                            Task { await model.perform("narratives.remove_moment", ["id": narrativeID, "n": m.n], as: Nothing.self) }
-                        }, removeHelp: "Take out of the narrative", extra: AnyView(rolePicker(m)))
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(n.moments) { m in
+                            MomentCard(item: m, play: { from in
+                                preview = PreviewClip(id: m.clipId, title: m.title, start: from)
+                            }, remove: {
+                                Task { await model.perform("narratives.remove_moment", ["id": narrativeID, "n": m.n], as: Nothing.self) }
+                            }, removeHelp: "Take out of the narrative", extra: AnyView(rolePicker(m)))
+                            .padding(.bottom, 10)
+                            .padding(.leading, 26)
+                            .background(alignment: .leading) {
+                                TimelineMark(role: MomentRole(rawValue: m.role) ?? .event,
+                                             first: m.id == n.moments.first?.id, last: m.id == n.moments.last?.id)
+                            }
+                        }
                     }
                 }
+                .frame(maxHeight: .infinity)
                 .overlay {
                     if n.moments.isEmpty {
                         ContentUnavailableView("No moments yet", systemImage: "rectangle.stack",
@@ -166,24 +213,27 @@ struct NarrativeEditor: View {
         .sheet(item: $preview) { PreviewSheet(clip: $0) }
     }
 
-    @ViewBuilder
-    private func suggestionBanner(_ n: Narrative) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(n.status == "suggested"
-                  ? "Suggested\(n.suggestedBy.map { " by \($0)" } ?? "")"
-                  : "Dismissed. It's remembered so it isn't suggested again.",
-                  systemImage: "sparkles").font(.callout.bold())
-            if let reason = n.reason, !reason.isEmpty { Text(reason).font(.callout) }
-            HStack {
-                Button("Keep") { Task { await model.perform("narratives.keep", ["id": narrativeID], as: Nothing.self) } }
-                    .keyboardShortcut(.defaultAction)
-                if n.status == "suggested" {
-                    Button("Dismiss") { Task { await model.perform("narratives.dismiss", ["id": narrativeID], as: Nothing.self) } }
+    private func suggestionStrip(_ n: Narrative) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(n.status == "suggested"
+                     ? "Suggested\(n.suggestedBy.map { " by \($0)" } ?? "")"
+                     : "Dismissed. It's remembered so it isn't suggested again.").font(.callout.weight(.medium))
+                if let reason = n.reason, !reason.isEmpty {
+                    Text(reason).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            Spacer(minLength: 10)
+            if n.status == "suggested" {
+                Button("Dismiss") { Task { await model.perform("narratives.dismiss", ["id": narrativeID], as: Nothing.self) } }
+            }
+            // Not the Return key's action: a suggestion can be open without
+            // anyone having chosen it.
+            Button("Keep") { Task { await model.perform("narratives.keep", ["id": narrativeID], as: Nothing.self) } }
+                .buttonStyle(.borderedProminent)
         }
-        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.yellow.opacity(0.12), in: .rect(cornerRadius: 8))
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
     }
 
     private func rolePicker(_ m: NarrativeMoment) -> some View {
@@ -195,10 +245,11 @@ struct NarrativeEditor: View {
                 }
             }
         } label: {
-            Label(role.title, systemImage: role.icon).font(.caption)
+            Text(role.title).font(.caption.weight(.semibold))
         }
-        .menuStyle(.borderlessButton).fixedSize()
-        .foregroundStyle(role == .turn ? Color.orange : role == .reflection ? Color.accentColor : Color.secondary)
+        // The plain button style is what lets the label keep its color.
+        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .foregroundStyle(role.color)
         .help(role.help)
     }
 
@@ -227,6 +278,41 @@ struct NarrativeEditor: View {
            r == .turn {
             askRevisit = true
         }
+    }
+}
+
+private extension MomentRole {
+    var color: Color {
+        switch self {
+        case .event: .secondary
+        case .turn: .orange
+        case .reflection: .accentColor
+        }
+    }
+}
+
+/// A moment's place on the line down the side of a narrative: a dot, larger
+/// for a turn and hollow for a reflection, joined to the ones around it.
+private struct TimelineMark: View {
+    let role: MomentRole
+    let first: Bool
+    let last: Bool
+    private let dotCenter: CGFloat = 12   // level with the role's name
+
+    var body: some View {
+        let size: CGFloat = role == .turn ? 13 : 9
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                Rectangle().fill(.tertiary).opacity(first ? 0 : 1).frame(width: 1, height: dotCenter)
+                Rectangle().fill(.tertiary).opacity(last ? 0 : 1).frame(width: 1)
+            }
+            Circle().fill(role == .reflection ? AnyShapeStyle(.background) : AnyShapeStyle(role.color))
+                .overlay { if role == .reflection { Circle().strokeBorder(role.color, lineWidth: 2) } }
+                .frame(width: size, height: size)
+                .offset(y: dotCenter - size / 2)
+        }
+        .frame(width: 14)
+        .accessibilityHidden(true)
     }
 }
 

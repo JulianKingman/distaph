@@ -26,11 +26,12 @@ struct ProjectsView: View {
                     }
                 }
             }
-            .frame(minWidth: 260, idealWidth: 300, maxWidth: 420)
             .safeAreaInset(edge: .bottom) {
                 Button { creatingUnder = .some(nil) } label: { Label("New Project", systemImage: "plus") }
                     .buttonStyle(.borderless).padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
+            // After the inset: its full-width button would undo the limit.
+            .frame(minWidth: 260, idealWidth: 300, maxWidth: 420)
             Group {
                 if let selected, let p = model.projects.first(where: { $0.slug == selected }) {
                     ProjectDetail(project: p, showClips: { showClips(p.slug) }, deleted: { self.selected = nil })

@@ -24,11 +24,12 @@ struct VideosView: View {
                     .contextMenu { Button("Delete…", role: .destructive) { confirmDelete = v } }
                 }
             }
-            .frame(minWidth: 200, idealWidth: 230, maxWidth: 320)
             .safeAreaInset(edge: .bottom) {
                 Button { creating = true } label: { Label("New Video", systemImage: "plus") }
                     .buttonStyle(.borderless).padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
+            // After the inset: its full-width button would undo the limit.
+            .frame(minWidth: 200, idealWidth: 230, maxWidth: 320)
             Group {
                 if let selected {
                     VideoEditor(videoID: selected).id(selected)
@@ -183,7 +184,7 @@ struct MomentCard<Item: MomentDisplay>: View {
     let play: (Double) -> Void
     let remove: () -> Void
     var removeHelp = "Take out of the video"
-    /// Shown under the moment's details (e.g. a narrative moment's role).
+    /// Shown above the moment's text (e.g. a narrative moment's role).
     var extra: AnyView? = nil
     @State private var hoverTime: Double?
 
@@ -205,6 +206,7 @@ struct MomentCard<Item: MomentDisplay>: View {
                     .overlay { if item.available { Image(systemName: "play.circle.fill").font(.title).foregroundStyle(.white.opacity(0.85)) } }
             }.buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 4) {
+                if let extra { extra }
                 if let text = item.text {
                     Text("“\(text.trimmingCharacters(in: .whitespaces))”").lineLimit(4)
                     if let shot = item.shot ?? item.visualSummary { Text(shot).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
@@ -217,7 +219,6 @@ struct MomentCard<Item: MomentDisplay>: View {
                 Text([Fmt.day(item.captureDate), item.sourceName, "\(Fmt.timecode(item.tIn))–\(Fmt.timecode(item.tOut))"]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary)
-                if let extra { extra }
             }
             Spacer()
             Button(action: remove) { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help(removeHelp)
