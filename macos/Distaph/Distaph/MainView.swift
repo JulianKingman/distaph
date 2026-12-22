@@ -108,15 +108,20 @@ private struct LibraryFooter: View {
 }
 
 /// "Process" with a badge for what's waiting, and the running job's progress.
-/// During or after a run it opens the Processing page.
+/// Clicking starts a run or opens the Processing page; resting the pointer
+/// on it shows a quick look (specs/17-processing-clarity.md).
 struct ProcessButton: View {
     @Environment(AppModel.self) private var model
+    @State private var overButton = false
+    @State private var overPanel = false
+    @State private var showPanel = false
 
     var body: some View {
         let pending = model.status?.pending
         let job = model.processing
         Button {
-            if model.isProcessing { model.section = .processing }
+            showPanel = false
+            if model.isProcessing || job != nil { model.section = .processing }
             else { Task { await model.startProcess(); model.section = .processing } }
         } label: {
             HStack(spacing: 6) {
@@ -126,6 +131,11 @@ struct ProcessButton: View {
                     if let j = job, j.total > 0 { Text("\(j.done)/\(j.total)").monospacedDigit().foregroundStyle(.secondary) }
                 } else {
                     Image(systemName: "gearshape.2")
+                        .overlay(alignment: .topTrailing) {
+                            if model.unseenProblems {
+                                Circle().fill(.orange).frame(width: 7, height: 7).offset(x: 3, y: -2)
+                            }
+                        }
                     Text("Process")
                     if let n = pending?.total, n > 0 {
                         Text("\(n)").font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 1)
@@ -134,12 +144,107 @@ struct ProcessButton: View {
                 }
             }
         }
-        .help(helpText(pending))
+        .onHover { overButton = $0 }
         .shortcutHint("⇧⌘P", alignment: .center)
+        .popover(isPresented: $showPanel, arrowEdge: .bottom) {
+            ProcessQuickLook(close: { showPanel = false })
+                .onHover { overPanel = $0 }
+        }
+        // Open after the pointer rests half a second; close a moment after
+        // it leaves both the button and the panel.
+        .task(id: overButton || overPanel) {
+            let over = overButton || overPanel
+            try? await Task.sleep(for: .milliseconds(over ? 500 : 300))
+            guard !Task.isCancelled else { return }
+            if over != showPanel { showPanel = over }
+        }
+    }
+}
+
+/// The panel under the Process button: the current step while running, the
+/// result and its problems after a run, what's waiting otherwise.
+private struct ProcessQuickLook: View {
+    @Environment(AppModel.self) private var model
+    let close: () -> Void
+    private let shownProblems = 5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let j = model.processing, !j.finished {
+                running(j)
+            } else if let j = model.processing {
+                finished(j)
+            } else {
+                waiting
+            }
+            Divider()
+            Button("Open the Processing Page") {
+                close()
+                model.section = .processing
+            }
+            .buttonStyle(.link)
+        }
+        .padding(14)
+        .frame(width: 340, alignment: .leading)
     }
 
-    private func helpText(_ p: Pending?) -> String {
-        guard let p else { return "" }
+    @ViewBuilder private func running(_ j: FollowedJob) -> some View {
+        Text(j.stage.map { Fmt.stageNames[$0] ?? $0 } ?? "Starting…").font(.headline)
+        if j.total > 0 {
+            ProgressView(value: Double(j.done), total: Double(max(j.total, 1)))
+            HStack {
+                Text("\(j.done) of \(j.total)").monospacedDigit()
+                Spacer()
+                Text(Fmt.eta(j.etaS)).foregroundStyle(.secondary)
+            }
+            .font(.callout)
+        } else {
+            ProgressView().progressViewStyle(.linear)
+        }
+        if let item = j.item {
+            Text(item).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        }
+        problems(j.allProblems)
+    }
+
+    @ViewBuilder private func finished(_ j: FollowedJob) -> some View {
+        let all = j.allProblems
+        Label(j.stopped ? "Stopped" : all.isEmpty && j.ok ? "Finished" : "Finished with problems",
+              systemImage: j.stopped ? "stop.circle" : all.isEmpty && j.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            .font(.headline)
+            .foregroundStyle(j.stopped ? Color.secondary : all.isEmpty && j.ok ? Color.green : Color.orange)
+        if let s = j.summary { Text(s).font(.callout).foregroundStyle(.secondary) }
+        problems(all)
+        if !j.stopped { waiting }
+    }
+
+    @ViewBuilder private func problems(_ all: [String]) -> some View {
+        if !all.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(all.prefix(shownProblems), id: \.self) { p in
+                    Text(p).font(.callout).lineLimit(3)
+                }
+                if all.count > shownProblems {
+                    Text("and \(all.count - shownProblems) more").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var waiting: some View {
+        let lines = ProcessQuickLook.waitingLines(model.status?.pending)
+        if lines.isEmpty {
+            Text("Everything is processed.").foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Waiting").font(.callout.bold())
+                ForEach(lines, id: \.self) { Text($0).font(.callout) }
+            }
+        }
+    }
+
+    static func waitingLines(_ p: Pending?) -> [String] {
+        guard let p else { return [] }
         var parts: [String] = []
         if p.thumbnails > 0 { parts.append("\(p.thumbnails) need thumbnails") }
         if p.transcribe > 0 { parts.append("\(p.transcribe) to transcribe") }
@@ -147,6 +252,6 @@ struct ProcessButton: View {
         if p.summarize > 0 { parts.append("\(p.summarize) to summarize") }
         if p.suggest > 0 { parts.append("\(p.suggest) waiting for project suggestions") }
         if let i = p.index, i > 0 { parts.append("\(i) to index for search") }
-        return parts.isEmpty ? "Everything is processed." : parts.joined(separator: ", ")
+        return parts
     }
 }

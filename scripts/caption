@@ -39,6 +39,12 @@ FIRST_FRAME_S = 5.0
 MAX_FRAMES = 24
 NUDGE_S = 2.0     # retry offset for a bad frame (aim-blur/black passes quickly)
 END_MARGIN_S = 0.5  # skip the last moments of a clip (often the stop-recording fumble)
+# A clip whose every frame tried is near-black (a pocket or lens-cap
+# recording) is described as that, without asking the model: it's done, not
+# a problem, and a search for black footage finds it.
+BLACK_CAPTION = "The picture is black."
+BLACK_SUMMARY = "The picture is black throughout."
+BLACK_MODEL = "none: black picture"
 MIN_LUMA = 20.0   # YAVG below this = near-black; VLM collapses on those.
                   # Limited-range video puts black at Y=16, so the floor sits
                   # above 16 — 10 silently never fired on real footage.
@@ -177,6 +183,7 @@ def main():
             # A clip under a second has no end to trim: any frame will do.
             latest = last - END_MARGIN_S if last >= 2 * END_MARGIN_S else last
             kept_times, captions, skipped = [], [], []
+            tried, black = 0, []
             with tempfile.TemporaryDirectory() as tmp:
                 for t in times:
                     last_err = None
@@ -184,9 +191,11 @@ def main():
                         if attempt > latest or attempt in kept_times:
                             continue
                         frame = Path(tmp) / f"{attempt}.png"
+                        tried += 1
                         try:
                             extract_frame(path, attempt, frame)
                             if (luma := frame_luma(frame)) < MIN_LUMA:
+                                black.append(attempt)
                                 last_err = f"near-black frame (YAVG={luma}) at t={attempt}"
                                 continue
                             captions.append(ask(FRAME_PROMPT, [str(frame)]))
@@ -197,15 +206,21 @@ def main():
                             last_err = f"t={attempt}: {e}"
                     if last_err:
                         skipped.append(last_err)
-            if not captions:
+            frame_model = model_repo
+            if not captions and tried and len(black) == tried:
+                kept_times, captions = [black[0]], [BLACK_CAPTION]
+                summary, frame_model, method = BLACK_SUMMARY, BLACK_MODEL, "black"
+            elif not captions:
                 raise RuntimeError("no frame produced a caption; "
                                    + ("; ".join(skipped) or "no moment to describe"))
-            # First sentence of each caption only: feeding 20+ full paragraphs
-            # from a long clip collapses the model the same way bad frames do.
-            gist = [re.split(r"(?<=[.!?])\s", c.replace("\n", " "))[0]
-                    for c in captions]
-            summary = ask(SUMMARY_PROMPT.format(
-                captions="\n".join(f"- {g}" for g in gist)), [])
+            else:
+                # First sentence of each caption only: feeding 20+ full
+                # paragraphs from a long clip collapses the model the same
+                # way bad frames do.
+                gist = [re.split(r"(?<=[.!?])\s", c.replace("\n", " "))[0]
+                        for c in captions]
+                summary = ask(SUMMARY_PROMPT.format(
+                    captions="\n".join(f"- {g}" for g in gist)), [])
         except RuntimeError as e:
             report["errors"].append({"clip_id": clip["id"], "error": str(e)})
             progress.step()
@@ -219,7 +234,7 @@ def main():
             conn.executemany(
                 "INSERT INTO keyframe (id, clip_id, t, caption, model) "
                 "VALUES (?,?,?,?,?)",
-                [(f"kf_{hash_tail}_{i:04d}", clip["id"], t, c, model_repo)
+                [(f"kf_{hash_tail}_{i:04d}", clip["id"], t, c, frame_model)
                  for i, (t, c) in enumerate(zip(kept_times, captions))])
             conn.execute(
                 "UPDATE clip SET visual_summary = ?, visual_summary_input_hash = ? "

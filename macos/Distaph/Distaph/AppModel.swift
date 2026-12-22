@@ -100,6 +100,12 @@ struct FollowedJob: Equatable {
 
     var stopped: Bool { finished && !sawDone }
 
+    /// Every problem: each step's, then any that belong to no step.
+    var allProblems: [String] {
+        var seen = Set<String>()
+        return (stageSummaries.flatMap(\.problems) + problems).filter { seen.insert($0).inserted }
+    }
+
     mutating func apply(_ e: JobEvent) {
         if let at = e.at {
             if startedAt == nil { startedAt = at }
@@ -322,6 +328,13 @@ final class AppModel {
 
     var processing: FollowedJob? { jobs["process"] ?? jobs["scan"] }
     var isProcessing: Bool { processing.map { !$0.finished } ?? false }
+    /// The run whose problems the Processing page has shown.
+    var seenRunLog: String?
+    /// The last run had problems and the Processing page hasn't been opened since.
+    var unseenProblems: Bool {
+        guard let j = processing, j.finished, !j.allProblems.isEmpty else { return false }
+        return j.meta.log != seenRunLog
+    }
 
     func startProcess() async {
         guard let meta = await perform("jobs.start", ["kind": "process"], as: JobMeta.self) else { return }

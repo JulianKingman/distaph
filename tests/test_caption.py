@@ -87,19 +87,20 @@ def test_junk_frame_retries_at_nudged_time(env):
     assert kf["t"] == 7.0 and "frame 7.0" in kf["caption"]
 
 
-def test_all_black_clip_errors_without_burning_vlm(env):
+def test_all_black_clip_is_described_as_black_without_burning_vlm(env):
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y",
          "-f", "lavfi", "-i", "color=black:d=8:s=320x240:r=30",
          "-c:v", "libx264", "-preset", "ultrafast",
          str(env.intake / "black.mov")], check=True, capture_output=True)
     run("scan", env)
-    r = run("caption", env, expect_ok=False)
-    assert r.returncode == 1
-    report = json.loads(r.stdout)
-    assert "no frame produced a caption" in report["errors"][0]["error"]
-    assert "near-black" in report["errors"][0]["error"]
-    assert rows(env, "SELECT * FROM keyframe") == []
+    report = run("caption", env)
+    assert report["errors"] == [] and report["captioned"][0]["method"] == "black"
+    kf = rows(env, "SELECT * FROM keyframe")
+    assert [(k["caption"], k["model"]) for k in kf] == [("The picture is black.", "none: black picture")]
+    clip = rows(env, "SELECT visual_summary FROM clip")[0]
+    assert clip["visual_summary"] == "The picture is black throughout."
+    assert run("caption", env)["captioned"] == []  # done: not retried
 
 
 def test_unset_model_dies(env):

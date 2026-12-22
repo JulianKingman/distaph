@@ -43,7 +43,10 @@ struct ProcessingView: View {
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: model.revision) { await reload() }
-        .task(id: model.processing?.finished) { await reload() }
+        .task(id: model.processing?.finished) {
+            model.seenRunLog = model.processing?.meta.log
+            await reload()
+        }
         .task(id: selected) {
             guard selected != Self.now, let r = history.first(where: { $0.log == selected }) else { return }
             past = await model.readRun(r.log, kind: r.kind)
@@ -67,7 +70,7 @@ private struct RunRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Image(systemName: icon).foregroundStyle(color)
+                Image(systemName: icon).foregroundStyle(color).help(iconHelp)
                 Text(ProcessingFmt.when(run.started))
             }
             Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -88,6 +91,15 @@ private struct RunRow: View {
         case "running": "gearshape.2"
         case "stopped": "stop.circle"
         default: "exclamationmark.triangle"
+        }
+    }
+    private var iconHelp: String {
+        switch run.result {
+        case "finished": "Finished without problems"
+        case "running": "Running"
+        case "stopped": "Stopped before it finished"
+        default: run.problems.isEmpty ? "Finished with problems"
+            : "Finished with \(ProcessingFmt.count(run.problems.count, "problem")). Select it to see them."
         }
     }
     private var color: Color {
@@ -112,8 +124,8 @@ private struct RunDetail: View {
             VStack(alignment: .leading, spacing: 22) {
                 header
                 StepsSection(job: job, live: live)
+                if !strayProblems.isEmpty { ProblemsSection(problems: strayProblems) }
                 if !job.worked.isEmpty { WorkedSection(job: job) }
-                if !allProblems.isEmpty { ProblemsSection(groups: problemGroups, all: allProblems) }
                 if live, let status { DrivesSection(status: status) }
             }
             .padding(20)
@@ -163,12 +175,10 @@ private struct RunDetail: View {
         return s
     }
 
-    private var problemGroups: [(stage: String, problems: [String])] {
-        job.stageSummaries.filter { !$0.problems.isEmpty }.map { ($0.stage, $0.problems) }
-    }
-    private var allProblems: [String] {
-        var seen = Set<String>()
-        return (problemGroups.flatMap(\.problems) + job.problems).filter { seen.insert($0).inserted }
+    /// Problems that belong to no step (the steps list their own).
+    private var strayProblems: [String] {
+        let inSteps = Set(job.stageSummaries.flatMap(\.problems))
+        return job.allProblems.filter { !inSteps.contains($0) }
     }
 }
 
@@ -179,7 +189,13 @@ private struct StepsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Steps").font(.headline)
+            HStack {
+                Text("Steps").font(.headline)
+                Spacer()
+                if !job.allProblems.isEmpty {
+                    Button("Copy All Problems") { ProcessingFmt.copy(job.allProblems) }
+                }
+            }
             ForEach(stages, id: \.self) { stage in
                 row(stage)
             }
@@ -198,14 +214,24 @@ private struct StepsSection: View {
     @ViewBuilder private func row(_ stage: String) -> some View {
         let name = Fmt.stageNames[stage] ?? stage
         if let r = job.stageSummaries.last(where: { $0.stage == stage }) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: r.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(r.ok ? Color.green : Color.orange)
-                Text(name).bold()
-                Text(r.summary).foregroundStyle(.secondary)
-                Spacer()
-                if let a = job.stageStartedAt[stage], let b = r.endedAt {
-                    Text(ProcessingFmt.span(b - a)).foregroundStyle(.secondary).monospacedDigit()
+            let bad = !r.ok || !r.problems.isEmpty
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: bad ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(bad ? Color.orange : Color.green)
+                        .help(bad ? problemHelp(r.problems.count) : "Finished without problems")
+                    Text(name).bold()
+                    Text(r.summary).foregroundStyle(.secondary)
+                    if bad {
+                        Text("· " + ProcessingFmt.failed(stage, r.problems.count)).foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    if let a = job.stageStartedAt[stage], let b = r.endedAt {
+                        Text(ProcessingFmt.span(b - a)).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                if !r.problems.isEmpty {
+                    StepProblems(problems: r.problems)
                 }
             }
         } else if stage == job.stage && !job.finished {
@@ -247,6 +273,35 @@ private struct StepsSection: View {
             .foregroundStyle(.secondary)
         }
     }
+
+    private func problemHelp(_ n: Int) -> String {
+        n == 0 ? "This step didn't finish cleanly."
+            : "\(ProcessingFmt.count(n, "problem")) in this step, listed below it."
+    }
+}
+
+/// A step's problems, right under its row; open until folded.
+private struct StepProblems: View {
+    let problems: [String]
+    @State private var open = true
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(problems, id: \.self) { p in
+                    Text(p).font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            Text(open ? "Problems" : "Show \(ProcessingFmt.count(problems.count, "problem"))")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(.leading, 24)
+        .padding(10)
+        .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 8))
+    }
 }
 
 private struct WorkedSection: View {
@@ -281,32 +336,17 @@ private struct WorkedSection: View {
     }
 }
 
+/// Problems that belong to no step.
 private struct ProblemsSection: View {
-    let groups: [(stage: String, problems: [String])]
-    let all: [String]
+    let problems: [String]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Problems").font(.headline)
-                Text("\(all.count)").foregroundStyle(.secondary)
-                Spacer()
-                Button("Copy All") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(all.joined(separator: "\n"), forType: .string)
-                }
+                Text("\(problems.count)").foregroundStyle(.secondary)
             }
-            ForEach(groups, id: \.stage) { g in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(Fmt.stageNames[g.stage] ?? g.stage).font(.callout.bold())
-                    ForEach(g.problems, id: \.self) { p in
-                        Label(p, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange).font(.callout).textSelection(.enabled)
-                    }
-                }
-            }
-            let grouped = Set(groups.flatMap(\.problems))
-            ForEach(all.filter { !grouped.contains($0) }, id: \.self) { p in
+            ForEach(problems, id: \.self) { p in
                 Label(p, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).font(.callout).textSelection(.enabled)
             }
@@ -392,6 +432,30 @@ enum ProcessingFmt {
         case "index": return p.index
         default: return nil
         }
+    }
+
+    /// "1 problem", "3 problems".
+    static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+
+    /// What a step's problems mean, in words: "2 couldn't be described".
+    static func failed(_ stage: String, _ n: Int) -> String {
+        let what: [String: String] = [
+            "thumbnails": "couldn't get pictures",
+            "transcribe": "couldn't be transcribed",
+            "caption": "couldn't be described",
+            "summarize": "couldn't be summarized",
+            "suggest": "couldn't get suggestions",
+            "duplicates": "couldn't be compared",
+            "index": "couldn't be indexed",
+        ]
+        if n == 0 { return "didn't finish cleanly" }
+        guard let w = what[stage] else { return count(n, "problem") }
+        return "\(n) \(w)"
+    }
+
+    static func copy(_ lines: [String]) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
     }
 
     static func when(_ t: Double) -> String {
