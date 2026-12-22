@@ -26,6 +26,13 @@ asked), Distaph asks for the **video**, not an image, so Photos writes the
 original movie file. Distaph copies it out of the temporary spot straight away,
 because the system deletes that spot once the drop is done.
 
+While the app is exporting (Photos can take a minute or more for a long
+video), a card in the middle of the window says so: "Waiting for Photos to
+export 3 videos…", which one it's on, a progress bar (an exact one when
+Photos reports how far along it is), then "Saving a copy to the imports
+folder…". Its **Cancel** button stops the export and throws away whatever
+already arrived.
+
 ### 2. Files already in a watched folder: no question
 
 Scanned where they are, as today.

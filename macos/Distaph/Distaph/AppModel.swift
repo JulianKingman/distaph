@@ -153,6 +153,10 @@ final class AppModel {
     var notice: String?
     /// A drop waiting for the user's answer: watch its folders or import copies.
     var pendingDrop: PendingDrop?
+    /// Videos an app (Photos) is still exporting for a drop, shown as a card.
+    var receiving: Receiving?
+    @ObservationIgnored var receivingProgress: Progress?
+    @ObservationIgnored var receivingCancelled = false
     /// Bumped after anything changes the library, so screens reload.
     var revision = 0
     /// Library filter requested from elsewhere (e.g. a project's "Show clips").

@@ -30,6 +30,17 @@ struct PendingDrop: Identifiable {
 
 enum DropChoice: Hashable { case watch, importCopy, skip }
 
+/// What the "receiving" card shows while an app exports dropped videos.
+struct Receiving: Equatable {
+    enum Step { case exporting, saving }
+    let app: String          // "Photos", or "the app"
+    let total: Int
+    var index = 0            // the one in hand, from 0
+    var name: String?
+    var step = Step.exporting
+    var fraction: Double?    // nil while the app gives no measure
+}
+
 extension AppModel {
     /// Everything that was dragged in, sorted into files on disk and videos
     /// handed over by an app.
@@ -56,16 +67,47 @@ extension AppModel {
 
         var received: [ReceivedFile] = []
         if !promised.isEmpty {
-            guard let dir = await perform("imports.incoming", as: IncomingFolder.self) else { return }
-            notice = promised.count == 1 ? "Receiving a video…" : "Receiving \(promised.count) videos…"
-            for (p, type) in promised {
-                do {
-                    received.append(try await Self.receive(p, type: type, into: URL(fileURLWithPath: dir.path)))
-                } catch {
-                    alert = "Couldn't receive \(p.suggestedName ?? "a video"): \(error.localizedDescription)"
+            let fromPhotos = promised.contains { $0.0.registeredTypeIdentifiers.contains { $0.hasPrefix("com.apple.photos") } }
+            receiving = Receiving(app: fromPhotos ? "Photos" : "the app", total: promised.count)
+            receivingCancelled = false
+            defer { receiving = nil; receivingProgress = nil }
+            // Progress objects don't notify SwiftUI; read them a few times a second.
+            let ticker = Task { [weak self] in
+                while !Task.isCancelled {
+                    if let self, let p = self.receivingProgress, self.receiving?.step == .exporting {
+                        self.receiving?.fraction = p.isIndeterminate ? nil : p.fractionCompleted
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
                 }
             }
-            notice = nil
+            defer { ticker.cancel() }
+
+            guard let dir = await perform("imports.incoming", as: IncomingFolder.self) else { return }
+            for (i, (p, type)) in promised.enumerated() {
+                if receivingCancelled { break }
+                receiving?.index = i
+                receiving?.name = p.suggestedName
+                receiving?.step = .exporting
+                receiving?.fraction = nil
+                do {
+                    let file = try await Self.receive(
+                        p, type: type, into: URL(fileURLWithPath: dir.path),
+                        started: { prog in Task { @MainActor in self.receivingProgress = prog } },
+                        saving: { Task { @MainActor in
+                            self.receiving?.step = .saving
+                            self.receiving?.fraction = nil
+                        } })
+                    received.append(file)
+                } catch {
+                    if !receivingCancelled {
+                        alert = "Couldn't receive \(p.suggestedName ?? "a video"): \(error.localizedDescription)"
+                    }
+                }
+            }
+            if receivingCancelled {
+                await discardReceived(received)
+                return
+            }
         }
 
         guard !urls.isEmpty || !received.isEmpty else {
@@ -96,6 +138,12 @@ extension AppModel {
         if !bits.isEmpty { notice = bits.joined(separator: " ") }
     }
 
+    /// Stop waiting for the app; whatever already arrived is thrown away.
+    func cancelReceiving() {
+        receivingCancelled = true
+        receivingProgress?.cancel()
+    }
+
     func discardReceived(_ files: [ReceivedFile]) async {
         guard !files.isEmpty else { return }
         _ = await perform("imports.discard", ["paths": files.map(\.path)], as: Nothing.self)
@@ -115,13 +163,18 @@ extension AppModel {
 
     /// Ask the app for the movie and copy it into `dir` before the system
     /// deletes its temporary copy (right after the handler returns).
-    nonisolated static func receive(_ p: NSItemProvider, type: String, into dir: URL) async throws -> ReceivedFile {
+    /// `started` gets the export's progress; `saving` is called once the app
+    /// has handed the file over and the copy begins.
+    nonisolated static func receive(_ p: NSItemProvider, type: String, into dir: URL,
+                                    started: @escaping @Sendable (Progress) -> Void,
+                                    saving: @escaping @Sendable () -> Void) async throws -> ReceivedFile {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ReceivedFile, Error>) in
-            _ = p.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+            let prog = p.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 guard let url else {
                     cont.resume(throwing: error ?? CocoaError(.fileReadUnknown))
                     return
                 }
+                saving()
                 do {
                     var dest = dir.appendingPathComponent(url.lastPathComponent)
                     var n = 2
@@ -137,7 +190,47 @@ extension AppModel {
                     cont.resume(throwing: error)
                 }
             }
+            started(prog)
         }
+    }
+}
+
+/// Shown in the middle of the window while an app exports dropped videos,
+/// which can take a while for long ones.
+struct ReceivingCard: View {
+    @Environment(AppModel.self) private var model
+    let r: Receiving
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(r.step == .exporting
+                     ? "Waiting for \(r.app) to export \(r.total == 1 ? "the video" : "\(r.total) videos")…"
+                     : "Saving a copy to the imports folder…")
+                    .font(.headline)
+            }
+            HStack {
+                Text(r.name ?? "Video").lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if r.total > 1 { Text("\(r.index + 1) of \(r.total)").monospacedDigit() }
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            if let f = r.fraction {
+                ProgressView(value: f)
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+            HStack {
+                Text("Long videos can take a minute or more.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { model.cancelReceiving() }
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+        .background(.regularMaterial, in: .rect(cornerRadius: 12))
+        .shadow(radius: 12)
     }
 }
 

@@ -63,6 +63,9 @@ struct MainView: View {
             Task { await model.receiveDrop(providers) }
             return true
         }
+        .overlay {
+            if let r = model.receiving { ReceivingCard(r: r) }
+        }
         .sheet(item: $model.pendingDrop) { DropSheet(drop: $0) }
         .overlay(alignment: .bottom) {
             if let notice = model.notice {
