@@ -90,6 +90,24 @@ class Server:
             self.changed("editorial notes moved into the library database")
         self.steps: dict[str, dict] = {}   # undo steps, by the app's name for them
         self.next_step = 1
+        self.client = None  # who sent the request being handled (None: the app)
+
+    def progress_for(self, cmd: str):
+        """A progress callback for a slow command the app asked for: at most
+        five "progress" events a second on stdout. Requests from the socket
+        get none; nobody there is watching a card."""
+        if self.client is not None:
+            return None
+        last = [0.0]
+
+        def report(done: int, total: int, item: str):
+            now = time.time()
+            if done < total and now - last[0] < 0.2:
+                return
+            last[0] = now
+            self.reply({"event": "progress", "cmd": cmd, "done": done, "total": total,
+                        "item": item})
+        return report
 
     def reload_config(self):
         self.cfg = load_config(self.config_path)
@@ -377,11 +395,15 @@ class Server:
             return None
         if cmd == "sources.drop":
             # What a drop means; nothing changes until sources.take_drop.
-            return imports.plan_drop(cfg, a["paths"])
+            # Checking each video against the library can take a moment, so
+            # the app is told how far along it is.
+            return imports.plan_drop(cfg, c, a["paths"], progress=self.progress_for(cmd),
+                                     received=a.get("received", []))
         if cmd == "sources.take_drop":
             # The user's answer to a drop: folders to watch and paths to
             # import. One job does it all, then scans (specs/16).
             watch, take = a.get("watch", []), a.get("import", [])
+            bring_back = a.get("bring_back", [])
             for f in watch:
                 if not imports.can_watch(Path(f)):
                     raise ValueError(f"{f} is a temporary folder; it can only be imported")
@@ -400,7 +422,7 @@ class Server:
                 self.changed("new source(s) from a drop")
             if take:
                 lst = jobs.jobs_dir(self.cfg) / f"import-{time.strftime('%Y%m%d-%H%M%S')}.json"
-                lst.write_text(json.dumps(take))
+                lst.write_text(json.dumps({"paths": take, "bring_back": bring_back}))
                 job = jobs.start(self.cfg, "process",
                                  ["--stages", "import,scan,thumbnails", "--import-list", str(lst)],
                                  kind="scan")
@@ -581,6 +603,7 @@ class Server:
         undo.take(self.conn)
         common.TRASHED.clear()
         changes_before = len(self.changes)
+        self.client = client
         try:
             if client is not None:
                 if origin not in rpc.ORIGINS:

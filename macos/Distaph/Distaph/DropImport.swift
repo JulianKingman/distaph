@@ -1,4 +1,5 @@
-// Dropping footage on the window (specs/16-drop-and-import.md).
+// Dropping footage on the window (specs/16-drop-and-import.md), leaving out
+// footage that's already in the library (specs/18-already-in-library.md).
 //
 // Footage already in a watched folder is scanned straight away. Anything else
 // gets a question: watch the folder it's in, or import a copy. Apps that don't
@@ -26,6 +27,18 @@ struct PendingDrop: Identifiable {
     let id = UUID()
     let plan: DropPlan
     let received: [ReceivedFile]
+
+    /// Every dropped video is already in the library: nothing to ask, only
+    /// to say so.
+    var allKnown: Bool { plan.newVideos == 0 && plan.deleted.isEmpty && !plan.known.isEmpty }
+}
+
+/// What the card shows while dropped videos are checked against the library.
+struct Checking: Equatable {
+    var done = 0
+    var total = 0
+    var shown = false        // only after a moment, so a quick check doesn't flash
+    var cancelled = false
 }
 
 enum DropChoice: Hashable { case watch, importCopy, skip }
@@ -114,19 +127,46 @@ extension AppModel {
             if !notVideo.isEmpty { notice = "Nothing to add: only videos can be added." }
             return
         }
-        guard let plan = await perform("sources.drop", ["paths": urls.map(\.path)], as: DropPlan.self) else { return }
+        guard let plan = await checkDrop(urls: urls, received: received) else {
+            await discardReceived(received)
+            return
+        }
         let skipped = plan.skipped.count + notVideo.count
         if plan.outside.isEmpty && received.isEmpty {
             if !plan.scan.isEmpty { await takeDrop(watch: [], importing: []) }
             if skipped > 0 { notice = "Skipped \(skipped) item(s) that aren't video." }
             return
         }
-        pendingDrop = PendingDrop(plan: plan, received: received)
+        let drop = PendingDrop(plan: plan, received: received)
+        if drop.allKnown {
+            // Nothing to copy: the app's received copies aren't needed.
+            await discardReceived(received)
+            if !plan.scan.isEmpty { await takeDrop(watch: [], importing: []) }
+        }
+        pendingDrop = drop
+    }
+
+    /// Ask the engine what the drop means. Checking each video against the
+    /// library reads a little of every file, so the card shows after a moment
+    /// with a count. nil: cancelled, or it failed (and said so).
+    private func checkDrop(urls: [URL], received: [ReceivedFile]) async -> DropPlan? {
+        checking = Checking()
+        defer { checking = nil }
+        let reveal = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { self?.checking?.shown = true }
+        }
+        defer { reveal.cancel() }
+        let plan = await perform("sources.drop", ["paths": urls.map(\.path),
+                                                  "received": received.map(\.path)], as: DropPlan.self)
+        return checking?.cancelled == true ? nil : plan
     }
 
     /// The user's answer. One job watches, imports and scans.
-    func takeDrop(watch: [String], importing: [String]) async {
-        guard let r = await perform("sources.take_drop", ["watch": watch, "import": importing],
+    func takeDrop(watch: [String], importing: [String], bringBack: [String] = [],
+                  leftOut: Int = 0) async {
+        guard let r = await perform("sources.take_drop",
+                                    ["watch": watch, "import": importing, "bring_back": bringBack],
                                     as: TakenDrop.self) else { return }
         jobs["scan"] = FollowedJob(meta: r.job)
         var bits: [String] = []
@@ -135,7 +175,23 @@ extension AppModel {
                         + ". Footage there stays where it is.")
         }
         if !importing.isEmpty { bits.append("Importing copies…") }
+        if leftOut > 0 {
+            bits.append(leftOut == 1 ? "1 video already in your library was left out."
+                                     : "\(leftOut) videos already in your library were left out.")
+        }
         if !bits.isEmpty { notice = bits.joined(separator: " ") }
+    }
+
+    /// Open the Library showing just these clips.
+    func showInLibrary(_ ids: [String]) {
+        libraryShowIDs = Array(Set(ids)).sorted()
+        section = .library
+    }
+
+    /// Stop checking; the answer is ignored when it comes.
+    func cancelChecking() {
+        checking?.cancelled = true
+        checking?.shown = false
     }
 
     /// Stop waiting for the app; whatever already arrived is thrown away.
@@ -234,28 +290,115 @@ struct ReceivingCard: View {
     }
 }
 
+/// Shown while dropped videos are checked against the library, when that
+/// takes more than a moment (a big folder on a slow drive).
+struct CheckingCard: View {
+    @Environment(AppModel.self) private var model
+    let c: Checking
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking for footage already in your library…").font(.headline)
+            }
+            if c.total > 3 {
+                ProgressView(value: Double(c.done), total: Double(c.total))
+                Text("\(c.done) of \(c.total) videos").font(.callout).monospacedDigit()
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { model.cancelChecking() }
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+        .background(.regularMaterial, in: .rect(cornerRadius: 12))
+        .shadow(radius: 12)
+    }
+}
+
 /// "These aren't in a watched folder": per folder, watch it or import a copy.
+/// Videos already in the library are left out, and said so; when that's all
+/// of them, it only says so (specs/18).
 struct DropSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let drop: PendingDrop
     @State private var choices: [String: DropChoice] = [:]
     @State private var importReceived = true
+    @State private var bringBack: Set<String> = []  // deleted clips to import again
 
-    private var imports: ImportsFolder { drop.plan.imports }
-    private var count: Int { drop.plan.outside.reduce(0) { $0 + $1.videos } + drop.received.count }
+    private var plan: DropPlan { drop.plan }
+    private var imports: ImportsFolder { plan.imports }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(count == 1 ? "This video isn't in a watched folder" : "\(count) videos aren't in a watched folder")
-                .font(.title3.bold())
+        if drop.allKnown { alreadyThere } else { question }
+    }
 
-            ForEach(drop.plan.outside) { g in
+    // MARK: Everything's already there
+
+    private var alreadyThere: some View {
+        let known = plan.known
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(known.count == 1 ? "This video is already in your library"
+                                  : "These \(known.count) videos are already in your library")
+                .font(.title3.bold())
+            Text("Nothing was copied.").foregroundStyle(.secondary)
+            names(known.map(\.label))
+            HStack {
+                Spacer()
+                Button("Show") {
+                    model.showInLibrary(known.map(\.clipId))
+                    dismiss()
+                }
+                Button("OK") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func names(_ all: [String]) -> some View {
+        let shown = Array(all.prefix(8))
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, n in
+                Text(n).lineLimit(1).truncationMode(.middle)
+            }
+            if all.count > shown.count {
+                Text("and \(all.count - shown.count) more").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+    }
+
+    // MARK: The question
+
+    private var question: some View {
+        let count = plan.newVideos
+        let known = plan.known.count
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(count == 1 ? "This video isn't in a watched folder"
+                     : count == 0 ? "Footage you deleted earlier"
+                     : "\(count) videos aren't in a watched folder")
+                    .font(.title3.bold())
+                if known > 0 {
+                    Text(known == 1 ? "1 is already in your library and will be left out."
+                                    : "\(known) are already in your library and will be left out.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            ForEach(plan.outside) { g in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: "folder")
                         Text((g.folder as NSString).lastPathComponent).bold()
-                        Text("\(g.videos) video\(g.videos == 1 ? "" : "s"), \(Fmt.bytes(g.bytes))")
+                        Text(counts(new: g.videos, bytes: g.bytes, known: g.known.count))
                             .foregroundStyle(.secondary)
                     }
                     Text(g.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -269,16 +412,18 @@ struct DropSheet: View {
                         Text("This is a temporary folder, so it can only be imported.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if choice(g) == .importCopy { deletedList(g.deleted) }
                 }
             }
 
-            if !drop.received.isEmpty {
-                let bytes = drop.received.reduce(0) { $0 + $1.bytes }
+            if !drop.received.isEmpty && (plan.received.videos > 0 || !plan.received.deleted.isEmpty) {
+                let r = plan.received
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: "film.stack")
-                        Text(drop.received.count == 1 ? drop.received[0].name : "\(drop.received.count) videos from another app").bold()
-                        Text(Fmt.bytes(bytes)).foregroundStyle(.secondary)
+                        Text(drop.received.count == 1 ? drop.received[0].name : "Videos from another app").bold()
+                        Text(counts(new: r.videos, bytes: r.bytes, known: r.known.count))
+                            .foregroundStyle(.secondary)
                     }
                     Picker("", selection: $importReceived) {
                         Text("Import a copy").tag(true)
@@ -287,6 +432,7 @@ struct DropSheet: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                     Text("The app handed over a copy, not a file on disk, so it can only be imported.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if importReceived { deletedList(r.deleted) }
                 }
             }
 
@@ -297,12 +443,18 @@ struct DropSheet: View {
                 Text("Copies go to \(path), in a folder for today. Watched folders are cataloged where they are; nothing is moved.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !drop.plan.skipped.isEmpty {
-                Text("\(drop.plan.skipped.count) item(s) that aren't video will be skipped.")
+            if !plan.skipped.isEmpty {
+                Text("\(plan.skipped.count) item(s) that aren't video will be skipped.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             HStack {
+                if known > 0 {
+                    Button("Show the Ones Already There") {
+                        finish(take: false)
+                        model.showInLibrary(plan.known.map(\.clipId))
+                    }
+                }
                 Spacer()
                 Button("Cancel", role: .cancel) { finish(take: false) }.keyboardShortcut(.cancelAction)
                 Button("Continue") { finish(take: true) }
@@ -311,45 +463,96 @@ struct DropSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 520)
+        .frame(width: 540)
         .onAppear {
-            for g in drop.plan.outside where choices[g.id] == nil {
-                choices[g.id] = g.canWatch ? .watch : .importCopy
-            }
+            for g in plan.outside where choices[g.id] == nil { choices[g.id] = defaultChoice(g) }
         }
     }
 
+    /// Videos matching clips you deleted: left out unless ticked.
+    @ViewBuilder private func deletedList(_ deleted: [KnownVideo]) -> some View {
+        if !deleted.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(deleted.count == 1 ? "1 video is a clip you deleted earlier:"
+                                        : "\(deleted.count) videos are clips you deleted earlier:")
+                    .font(.callout)
+                ForEach(deleted) { v in
+                    Toggle(isOn: Binding(
+                        get: { bringBack.contains(v.clipId) },
+                        set: { if $0 { bringBack.insert(v.clipId) } else { bringBack.remove(v.clipId) } })) {
+                        Text("Import \(v.label) again").lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Text("Importing one again brings the clip back with its projects and notes.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 4)
+        }
+    }
+
+    private func counts(new: Int, bytes: Int, known: Int) -> String {
+        var bits = ["\(new) new video\(new == 1 ? "" : "s")"]
+        if new > 0 { bits[0] += ", \(Fmt.bytes(bytes))" }
+        if known > 0 { bits.append("\(known) already in your library") }
+        return bits.joined(separator: " · ")
+    }
+
+    /// Watch when it can be watched; import when there's something new or
+    /// deleted to bring back; otherwise there's nothing to do with it.
+    private func defaultChoice(_ g: DropGroup) -> DropChoice {
+        if g.canWatch { return .watch }
+        return g.videos > 0 || !g.deleted.isEmpty ? .importCopy : .skip
+    }
+
+    private func choice(_ g: DropGroup) -> DropChoice { choices[g.id] ?? defaultChoice(g) }
+
     private func binding(_ g: DropGroup) -> Binding<DropChoice> {
-        Binding(get: { choices[g.id] ?? (g.canWatch ? .watch : .importCopy) },
-                set: { choices[g.id] = $0 })
+        Binding(get: { choice(g) }, set: { choices[g.id] = $0 })
     }
 
     private var needsImports: Bool {
-        (importReceived && !drop.received.isEmpty)
-            || drop.plan.outside.contains { (choices[$0.id] ?? .watch) == .importCopy }
+        (importReceived && !receivedToImport.isEmpty)
+            || plan.outside.contains { choice($0) == .importCopy }
+    }
+
+    /// Received copies worth importing: new ones, and deleted ones ticked.
+    private var receivedToImport: [String] {
+        let known = Set(plan.received.known.map(\.path))
+        let unticked = Set(plan.received.deleted.filter { !bringBack.contains($0.clipId) }.map(\.path))
+        return drop.received.map(\.path).filter { !known.contains($0) && !unticked.contains($0) }
     }
 
     private func finish(take: Bool) {
-        let plan = drop.plan
-        let received = drop.received
         var watch: [String] = []
         var importing: [String] = []
+        var back: [String] = []
+        var leftOut = 0
         if take {
             for g in plan.outside {
-                switch choices[g.id] ?? (g.canWatch ? .watch : .importCopy) {
+                switch choice(g) {
                 case .watch: watch.append(g.folder)
-                case .importCopy: importing += g.dropped
+                case .importCopy:
+                    let ticked = g.deleted.filter { bringBack.contains($0.clipId) }
+                    if g.videos > 0 || !ticked.isEmpty { importing += g.dropped }
+                    back += ticked.map(\.clipId)
+                    leftOut += g.known.count
                 case .skip: break
                 }
             }
-            if importReceived { importing += received.map(\.path) }
+            if importReceived {
+                importing += receivedToImport
+                back += plan.received.deleted.filter { bringBack.contains($0.clipId) }.map(\.clipId)
+                leftOut += plan.received.known.count
+            }
         }
-        let discard = (take && importReceived) ? [] : received
+        let keep = Set(importing)
+        let discard = drop.received.filter { !keep.contains($0.path) }
         dismiss()
         Task {
             await model.discardReceived(discard)
             if !watch.isEmpty || !importing.isEmpty || !plan.scan.isEmpty {
-                await model.takeDrop(watch: watch, importing: importing)
+                await model.takeDrop(watch: watch, importing: importing, bringBack: back,
+                                     leftOut: leftOut)
             }
         }
     }

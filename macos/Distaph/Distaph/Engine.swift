@@ -35,6 +35,8 @@ final class Engine {
     /// through the engine (specs/13-one-engine.md), after any undo step it
     /// made has been passed to onUndoable.
     var onChangedElsewhere: (() -> Void)?
+    /// How far along a slow request is: command, done, total.
+    var onProgress: ((String, Int, Int) -> Void)?
 
     static let decoder: JSONDecoder = {
         let d = JSONDecoder()
@@ -138,6 +140,13 @@ final class Engine {
                     onUndoable?(step, label)
                 }
                 onChangedElsewhere?()
+                return
+            }
+            if event == "progress" {
+                if let cmd = obj["cmd"] as? String, let done = obj["done"] as? Int,
+                   let total = obj["total"] as? Int {
+                    onProgress?(cmd, done, total)
+                }
                 return
             }
             switch event {

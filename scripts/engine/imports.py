@@ -16,7 +16,7 @@ import time
 import uuid
 from pathlib import Path
 
-from common import VIDEO_EXTS, resolve_path, source_for, sources
+from common import VIDEO_EXTS, fingerprint, resolve_path, source_for, sources
 from engine.scan import PACKAGE_SUFFIXES
 
 DEFAULT_NAME = "Distaph Imports"
@@ -124,16 +124,50 @@ def can_watch(p: Path) -> bool:
     return not (str(p).rstrip("/") + "/").startswith(roots)
 
 
-def plan_drop(cfg, paths: list[str]) -> dict:
+def library_match(conn, fp: str) -> dict | None:
+    """The clip a fingerprint belongs to: {clip_id, name, deleted}. A clip
+    removed as one of a duplicate pair answers with the one that was kept;
+    a clip deleted outright answers with itself, deleted=True."""
+    row = conn.execute("SELECT id, source_name, removed_at, merged_into FROM clip "
+                       "WHERE fingerprint = ?", (fp,)).fetchone()
+    seen = set()
+    while row is not None and row["removed_at"] and row["merged_into"] \
+            and row["id"] not in seen:
+        seen.add(row["id"])
+        nxt = conn.execute("SELECT id, source_name, removed_at, merged_into FROM clip "
+                           "WHERE id = ?", (row["merged_into"],)).fetchone()
+        if nxt is None:
+            break
+        row = nxt
+    if row is None:
+        return None
+    return {"clip_id": row["id"], "name": row["source_name"],
+            "deleted": bool(row["removed_at"])}
+
+
+def plan_drop(cfg, conn, paths: list[str], progress=None,
+              received: list[str] = ()) -> dict:
     """What a drop means. Nothing changes here.
 
     scan:    paths already inside a watched folder
     outside: per folder outside every watched folder, what was dropped from
-             it, how many videos and bytes, and whether it can be watched
+             it, how many new videos and bytes, whether it can be watched,
+             and the videos already in the library (known) or matching a
+             clip you deleted (deleted), each {path, clip_id, name}
     skipped: dropped files that aren't video
+    received: the same counts for videos an app handed over, which the app
+              already wrote into the staging folder (imports.incoming)
     imports: where an import would go (folder())
     """
     scan, outside, skipped = [], {}, []
+    found: list[tuple[dict, Path]] = []
+    got = {"videos": 0, "bytes": 0, "known": [], "deleted": []}
+    staging = (Path(folder(cfg)["path"] or "/nonexistent") / INCOMING).resolve()
+    for raw in received:
+        p = Path(raw).resolve()
+        if staging not in p.parents:
+            raise ValueError(f"not a staged file: {p}")
+        found.append((got, p))
     for raw in paths:
         p = Path(raw).expanduser().resolve()
         if source_for(cfg, str(p) + "/x"):  # inside a watched folder, or one itself
@@ -146,12 +180,27 @@ def plan_drop(cfg, paths: list[str]) -> dict:
         home = p if p.is_dir() else p.parent
         g = outside.setdefault(str(home), {"folder": str(home), "dropped": [],
                                            "videos": 0, "bytes": 0,
-                                           "can_watch": can_watch(home)})
+                                           "can_watch": can_watch(home),
+                                           "known": [], "deleted": []})
         g["dropped"].append(str(p))
-        g["videos"] += len(vids)
-        g["bytes"] += sum(v.stat().st_size for v in vids)
+        found += [(g, v) for v in vids]
+
+    # Each video is checked against the library (specs/18): a quick read of
+    # about 3 MB per file.
+    for i, (g, v) in enumerate(found):
+        if progress:
+            progress(i, len(found), v.name)
+        size = v.stat().st_size
+        m = library_match(conn, fingerprint(v, size))
+        if m is None:
+            g["videos"] += 1
+            g["bytes"] += size
+        else:
+            g["deleted" if m.pop("deleted") else "known"].append({"path": str(v), **m})
+    if progress:
+        progress(len(found), len(found), "")
     return {"scan": scan, "outside": list(outside.values()), "skipped": skipped,
-            "imports": folder(cfg)}
+            "received": got, "imports": folder(cfg)}
 
 
 # ------------------------------------------------------------------ copying
@@ -167,11 +216,17 @@ def _free_name(dest: Path) -> Path:
         n += 1
 
 
-def import_files(cfg, paths: list[str], progress=None) -> dict:
+def import_files(cfg, conn, paths: list[str], progress=None,
+                 bring_back: list[str] = ()) -> dict:
     """Copy videos (files, or every video in a dropped folder) into today's
     folder in the imports folder. Files the app staged in .incoming are moved
     instead, since they are already copies. A dropped folder keeps its name
-    and inside layout."""
+    and inside layout.
+
+    A video already in the library is never copied again (specs/18); a
+    staged one is thrown away. One matching a deleted clip is copied only
+    when that clip is in bring_back, and the clip is then no longer deleted.
+    """
     f = folder(cfg)
     if not f["available"]:
         raise ValueError(f["problem"])
@@ -190,11 +245,21 @@ def import_files(cfg, paths: list[str], progress=None) -> dict:
         else:
             raise ValueError(f"not found: {p}")
 
-    imported, errors = [], []
+    imported, already, errors = [], [], []
     for i, (src, dest) in enumerate(work):
         if progress:
             progress(i, len(work), src.name)
         try:
+            m = library_match(conn, fingerprint(src))
+            if m and (not m["deleted"] or m["clip_id"] not in bring_back):
+                already.append({"file": str(src), "clip_id": m["clip_id"]})
+                if incoming in src.parents:
+                    src.unlink()
+                    try:
+                        src.parent.rmdir()
+                    except OSError:
+                        pass
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest = _free_name(dest)
             partial = dest.with_name(f".{dest.name}.partial")
@@ -208,8 +273,13 @@ def import_files(cfg, paths: list[str], progress=None) -> dict:
                 shutil.copy2(src, partial)  # keeps the file's dates
             partial.rename(dest)
             imported.append({"from": str(src), "to": str(dest)})
+            if m:  # a deleted clip, brought back: the scan links the copy to it
+                conn.execute("UPDATE clip SET removed_at = NULL WHERE id = ?",
+                             (m["clip_id"],))
+                imported[-1]["brought_back"] = m["clip_id"]
         except OSError as e:
             errors.append({"file": str(src), "error": e.strerror or str(e)})
     if progress:
         progress(len(work), len(work), "")
-    return {"folder": str(root), "imported": imported, "errors": errors}
+    return {"folder": str(root), "imported": imported, "already": already,
+            "errors": errors}

@@ -13,7 +13,7 @@ import pytest
 from conftest import SCRIPTS, make_clip, rows, run_process
 
 sys.path.insert(0, str(SCRIPTS))
-from common import load_config  # noqa: E402
+from common import load_config, open_db  # noqa: E402
 from engine import imports  # noqa: E402
 
 
@@ -28,6 +28,10 @@ def cfg_of(env):
     return load_config(str(env.cfg))
 
 
+def db_of(env):
+    return open_db(cfg_of(env), str(env.db))
+
+
 def test_drop_plan_groups_by_folder_and_changes_nothing(env, tmp_path):
     outside = tmp_path / "elsewhere"
     (outside / "sub").mkdir(parents=True)
@@ -35,17 +39,18 @@ def test_drop_plan_groups_by_folder_and_changes_nothing(env, tmp_path):
     (outside / "sub" / "y.mp4").write_bytes(b"123")
     (outside / "notes.txt").write_text("not video")
     before = env.cfg.read_text()
-    plan = imports.plan_drop(cfg_of(env), [
+    plan = imports.plan_drop(cfg_of(env), db_of(env), [
         str(env.footage / "a.mov"), str(outside / "x.mov"), str(outside / "sub"),
         str(outside / "notes.txt")])
     assert plan["scan"] == [str(env.footage / "a.mov")]
     assert plan["skipped"] == [str(outside / "notes.txt")]
     assert plan["outside"] == [
         {"folder": str(outside), "dropped": [str(outside / "x.mov")], "videos": 1,
-         "bytes": 5, "can_watch": True},
+         "bytes": 5, "can_watch": True, "known": [], "deleted": []},
         {"folder": str(outside / "sub"), "dropped": [str(outside / "sub")], "videos": 1,
-         "bytes": 3, "can_watch": True}]
+         "bytes": 3, "can_watch": True, "known": [], "deleted": []}]
     assert plan["imports"]["path"] == str(env.footage / "Distaph Imports")
+    assert plan["received"] == {"videos": 0, "bytes": 0, "known": [], "deleted": []}
     assert env.cfg.read_text() == before
 
 
@@ -54,7 +59,7 @@ def test_temporary_folders_can_only_be_imported(env, tmp_path, monkeypatch):
     drag.mkdir()
     (drag / "IMG_1.MOV").write_bytes(b"1")
     monkeypatch.setenv("DISTAPH_TEMP_ROOTS", str(drag))
-    plan = imports.plan_drop(cfg_of(env), [str(drag / "IMG_1.MOV")])
+    plan = imports.plan_drop(cfg_of(env), db_of(env), [str(drag / "IMG_1.MOV")])
     assert plan["outside"][0]["can_watch"] is False
 
 
@@ -94,13 +99,14 @@ def test_import_copies_into_a_day_folder_and_never_overwrites(env, tmp_path):
     loose = tmp_path / "loose"
     loose.mkdir()
     (loose / "C1.MP4").write_bytes(b"two")
-    r = imports.import_files(cfg_of(env), [str(src), str(loose / "C1.MP4")])
+    r = imports.import_files(cfg_of(env), db_of(env), [str(src), str(loose / "C1.MP4")])
     day = env.footage / "Distaph Imports" / time.strftime("%Y-%m-%d")
     assert [x["to"] for x in r["imported"]] == [str(day / "card" / "DCIM" / "C1.MP4"),
                                                 str(day / "C1.MP4")]
-    r = imports.import_files(cfg_of(env), [str(loose / "C1.MP4")])
+    (loose / "C1.MP4").write_bytes(b"three")  # same name, other footage
+    r = imports.import_files(cfg_of(env), db_of(env), [str(loose / "C1.MP4")])
     assert r["imported"][0]["to"] == str(day / "C1 2.MP4")
-    assert (loose / "C1.MP4").read_bytes() == b"two"  # original untouched
+    assert (loose / "C1.MP4").read_bytes() == b"three"  # original untouched
     assert not list(day.rglob(".*"))  # no half-copied files left
 
 
@@ -108,7 +114,7 @@ def test_staged_files_are_moved_and_discarding_cleans_up(env):
     cfg = cfg_of(env)
     d = imports.incoming_dir(cfg)
     (d / "IMG_9.MOV").write_bytes(b"x")
-    r = imports.import_files(cfg, [str(d / "IMG_9.MOV")])
+    r = imports.import_files(cfg, db_of(env), [str(d / "IMG_9.MOV")])
     assert Path(r["imported"][0]["to"]).name == "IMG_9.MOV"
     assert not d.exists()
     d = imports.incoming_dir(cfg)
@@ -124,7 +130,7 @@ def test_process_imports_then_scans(env, tmp_path):
     outside.mkdir()
     make_clip(outside / "clip.mov", duration=2, freq=330)
     lst = tmp_path / "list.json"
-    lst.write_text(json.dumps([str(outside / "clip.mov")]))
+    lst.write_text(json.dumps({"paths": [str(outside / "clip.mov")]}))
     events = run_process(env, "--stages", "import,scan", "--import-list", str(lst))
     done = [e for e in events if e["event"] == "stage_done"]
     assert [e["stage"] for e in done] == ["import", "scan"]
@@ -150,6 +156,9 @@ def test_engine_take_drop_watches_and_imports(env, engine, tmp_path):
     e = engine()
     plan = e.ask("sources.drop", paths=[str(keep / "k.mov"), str(copy / "c.mov")])["result"]
     assert [g["folder"] for g in plan["outside"]] == [str(keep), str(copy)]
+    progress = [m for m in e.events if m.get("event") == "progress"]
+    assert progress and progress[-1] == {"event": "progress", "cmd": "sources.drop",
+                                         "done": 2, "total": 2, "item": ""}
     r = e.ask("sources.take_drop", watch=[str(keep)], **{"import": [str(copy / "c.mov")]})
     assert r.get("error") is None, r
     assert r["result"]["new_sources"] == [str(keep)]
@@ -165,3 +174,93 @@ def test_engine_take_drop_watches_and_imports(env, engine, tmp_path):
     paths = sorted(r[0] for r in conn.execute("SELECT path FROM file"))
     assert len(paths) == 2 and str(keep / "k.mov") in paths
     assert any(p.startswith(str(env.footage / "Distaph Imports")) for p in paths)
+
+
+def scanned_twin(env, tmp_path, name="twin.mov", freq=440):
+    """A clip in the library, and an identical copy outside it."""
+    make_clip(env.footage / name, duration=2, freq=freq)
+    run_process(env, "--stages", "scan")
+    outside = tmp_path / f"card-{freq}"
+    outside.mkdir()
+    (outside / name).write_bytes((env.footage / name).read_bytes())
+    clip_id = rows(env, f"SELECT clip_id FROM file WHERE path LIKE '%{name}'")[0]["clip_id"]
+    return outside / name, clip_id
+
+
+def test_plan_lists_videos_already_in_the_library(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path)
+    (copy.parent / "new.mov").write_bytes(b"brand new")
+    seen = []
+    plan = imports.plan_drop(cfg_of(env), db_of(env), [str(copy.parent)],
+                             progress=lambda d, t, i: seen.append((d, t)))
+    g = plan["outside"][0]
+    assert g["videos"] == 1 and g["bytes"] == len(b"brand new")
+    assert g["known"] == [{"path": str(copy), "clip_id": clip_id, "name": "twin.mov"}]
+    assert g["deleted"] == []
+    assert seen[-1] == (2, 2)
+
+
+def test_plan_checks_videos_an_app_handed_over(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path)
+    cfg = cfg_of(env)
+    d = imports.incoming_dir(cfg)
+    (d / "IMG_1.MOV").write_bytes(copy.read_bytes())
+    (d / "IMG_2.MOV").write_bytes(b"new")
+    plan = imports.plan_drop(cfg, db_of(env), [],
+                             received=[str(d / "IMG_1.MOV"), str(d / "IMG_2.MOV")])
+    assert plan["outside"] == []
+    assert plan["received"] == {"videos": 1, "bytes": 3, "deleted": [], "known": [
+        {"path": str(d / "IMG_1.MOV"), "clip_id": clip_id, "name": "twin.mov"}]}
+    with pytest.raises(ValueError, match="staged"):
+        imports.plan_drop(cfg, db_of(env), [], received=[str(copy)])
+
+
+def test_import_leaves_out_known_videos_and_throws_away_staged_ones(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path)
+    cfg = cfg_of(env)
+    d = imports.incoming_dir(cfg)
+    staged = d / "IMG_1.MOV"
+    staged.write_bytes(copy.read_bytes())
+    r = imports.import_files(cfg, db_of(env), [str(copy), str(staged)])
+    assert r["imported"] == []
+    assert [a["clip_id"] for a in r["already"]] == [clip_id, clip_id]
+    assert copy.exists()  # the original stays where it was
+    assert not d.exists()  # the app's own received copy is gone
+    assert not (env.footage / "Distaph Imports" / time.strftime("%Y-%m-%d")).exists()
+
+
+def test_a_deleted_clip_comes_back_only_when_asked(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path)
+    conn = db_of(env)
+    conn.execute("UPDATE clip SET removed_at = '2026-01-01' WHERE id = ?", (clip_id,))
+    plan = imports.plan_drop(cfg_of(env), conn, [str(copy)])
+    g = plan["outside"][0]
+    assert g["known"] == [] and g["videos"] == 0
+    assert g["deleted"] == [{"path": str(copy), "clip_id": clip_id, "name": "twin.mov"}]
+    r = imports.import_files(cfg_of(env), conn, [str(copy)])
+    assert r["imported"] == [] and len(r["already"]) == 1
+    r = imports.import_files(cfg_of(env), conn, [str(copy)], bring_back=[clip_id])
+    assert r["imported"][0]["brought_back"] == clip_id
+    assert conn.execute("SELECT removed_at FROM clip WHERE id = ?",
+                        (clip_id,)).fetchone()[0] is None
+
+
+def test_a_removed_duplicate_answers_with_the_clip_that_was_kept(env, tmp_path):
+    copy, gone = scanned_twin(env, tmp_path)
+    make_clip(env.footage / "kept.mov", duration=2, freq=880)
+    run_process(env, "--stages", "scan")
+    kept = rows(env, "SELECT clip_id FROM file WHERE path LIKE '%kept.mov'")[0]["clip_id"]
+    conn = db_of(env)
+    conn.execute("UPDATE clip SET removed_at = '2026-01-01', merged_into = ? WHERE id = ?",
+                 (kept, gone))
+    g = imports.plan_drop(cfg_of(env), conn, [str(copy)])["outside"][0]
+    assert g["known"] == [{"path": str(copy), "clip_id": kept, "name": "kept.mov"}]
+
+
+def test_process_reports_what_was_already_there(env, tmp_path):
+    copy, _ = scanned_twin(env, tmp_path)
+    lst = tmp_path / "list.json"
+    lst.write_text(json.dumps({"paths": [str(copy)]}))
+    events = run_process(env, "--stages", "import", "--import-list", str(lst))
+    done = [e for e in events if e["event"] == "stage_done"]
+    assert done[0]["summary"] == "0 imported, 1 already in the library"

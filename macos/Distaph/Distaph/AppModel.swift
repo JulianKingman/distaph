@@ -161,6 +161,10 @@ final class AppModel {
     var pendingDrop: PendingDrop?
     /// Videos an app (Photos) is still exporting for a drop, shown as a card.
     var receiving: Receiving?
+    /// Dropped videos being checked against the library (specs/18).
+    var checking: Checking?
+    /// Clips the Library should show on its own ("Show" after a drop).
+    var libraryShowIDs: [String]?
     @ObservationIgnored var receivingProgress: Progress?
     @ObservationIgnored var receivingCancelled = false
     /// Bumped after anything changes the library, so screens reload.
@@ -198,6 +202,12 @@ final class AppModel {
         }
         engine.onUndoable = { [weak self] step, label in
             self?.registerUndo(step: step, label: label)
+        }
+        engine.onProgress = { [weak self] cmd, done, total in
+            if cmd == "sources.drop", self?.checking != nil {
+                self?.checking?.done = done
+                self?.checking?.total = total
+            }
         }
         engine.onChangedElsewhere = { [weak self] in
             Task {

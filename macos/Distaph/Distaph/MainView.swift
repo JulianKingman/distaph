@@ -65,6 +65,7 @@ struct MainView: View {
         }
         .overlay {
             if let r = model.receiving { ReceivingCard(r: r) }
+            else if let c = model.checking, c.shown { CheckingCard(c: c) }
         }
         .sheet(item: $model.pendingDrop) { DropSheet(drop: $0) }
         .overlay(alignment: .bottom) {

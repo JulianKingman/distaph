@@ -559,21 +559,46 @@ struct ImportsFolder: Decodable, Equatable {
     let insideSource: String?
 }
 
-/// Dropped footage from one folder outside every watched folder.
+/// A dropped video whose footage is already a clip (specs/18).
+struct KnownVideo: Decodable, Identifiable, Equatable {
+    let path: String
+    let clipId: String
+    let name: String?
+    var id: String { path }
+    var label: String { name ?? (path as NSString).lastPathComponent }
+}
+
+/// Dropped footage from one folder outside every watched folder. `videos`
+/// and `bytes` count only footage new to the library.
 struct DropGroup: Decodable, Identifiable, Equatable {
     let folder: String
     let dropped: [String]
     let videos: Int
     let bytes: Int
     let canWatch: Bool
+    let known: [KnownVideo]
+    let deleted: [KnownVideo]
     var id: String { folder }
+}
+
+/// The same check for videos an app handed over.
+struct ReceivedCheck: Decodable, Equatable {
+    let videos: Int
+    let bytes: Int
+    let known: [KnownVideo]
+    let deleted: [KnownVideo]
 }
 
 struct DropPlan: Decodable {
     let scan: [String]
     let outside: [DropGroup]
     let skipped: [String]
+    let received: ReceivedCheck
     let imports: ImportsFolder
+
+    var known: [KnownVideo] { outside.flatMap(\.known) + received.known }
+    var deleted: [KnownVideo] { outside.flatMap(\.deleted) + received.deleted }
+    var newVideos: Int { outside.reduce(0) { $0 + $1.videos } + received.videos }
 }
 
 struct TakenDrop: Decodable {

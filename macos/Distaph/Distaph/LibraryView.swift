@@ -16,11 +16,13 @@ struct LibraryView: View {
     @State private var searchResults: SearchResults?
     @State private var searchProblem: String?
     @State private var selected: String?
+    /// Only these clips (after "Show" on a drop), until cleared.
+    @State private var showing: [String]?
     @State private var startAt: Double = 0
     /// The clip and time under the mouse: a click opens the clip there.
     @State private var hovered: (id: String, t: Double)?
 
-    private var filterKey: String { "\(model.revision)|\(project ?? "")|\(untagged)|\(undated)|\(source ?? "")|\(sort)" }
+    private var filterKey: String { "\(model.revision)|\(project ?? "")|\(untagged)|\(undated)|\(source ?? "")|\(sort)|\(showing?.joined(separator: ",") ?? "")" }
 
     var body: some View {
         HSplitView {
@@ -52,11 +54,30 @@ struct LibraryView: View {
         .task(id: filterKey) { await load() }
         .onAppear {
             if let p = model.libraryProjectFilter { project = p; model.libraryProjectFilter = nil }
+            takeShowIDs()
         }
+        .onChange(of: model.libraryShowIDs) { takeShowIDs() }
+    }
+
+    private func takeShowIDs() {
+        guard let ids = model.libraryShowIDs else { return }
+        model.libraryShowIDs = nil
+        project = nil; source = nil; untagged = false; undated = false; query = ""
+        showing = ids
+        selected = ids.count == 1 ? ids[0] : nil
     }
 
     private var filters: some View {
         HStack(spacing: 10) {
+            if let showing {
+                HStack(spacing: 4) {
+                    Text(showing.count == 1 ? "The clip you dropped" : "The \(showing.count) clips you dropped")
+                    Button { self.showing = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).help("Show every clip")
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(.tint.opacity(0.15), in: .capsule)
+            }
             Picker("Project", selection: $project) {
                 Text("All projects").tag(String?.none)
                 ForEach(model.projects) { p in
@@ -148,6 +169,7 @@ struct LibraryView: View {
         var a: [String: Any] = ["sort": sort, "untagged": untagged, "undated": undated, "limit": 300]
         if let project { a["project"] = project }
         if let source { a["source"] = source }
+        if let showing { a["ids"] = showing }
         return a
     }
 
