@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""changelog — what changed in Distaph, read from the git history.
+
+The git history is the only record of changes; this command just presents
+it. A commit that someone using the app would notice ends its message with a
+Changelog line (a git "trailer", in the same last paragraph as
+Co-Authored-By):
+
+    Changelog: Added
+    Changelog: Fixed: Thumbnails work for clips whose sound outlasts the picture
+
+The kind is Added, Changed, Fixed or Removed. Alone, the commit's subject is
+the entry; after a second colon, that text is. A commit can carry several.
+Commits without one are left out, except those from before the first commit
+that has one (the history before this convention), which are listed as they
+are under "Earlier".
+
+Usage: scripts/changelog [--since YYYY-MM-DD] [--json]
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+KINDS = ["Added", "Changed", "Fixed", "Removed"]
+FIELD, RECORD = "\x1f", "\x1e"
+
+
+def commits() -> list[dict]:
+    fmt = FIELD.join(["%h", "%ad", "%s", "%(trailers:key=Changelog,valueonly,separator=%x1d)"])
+    out = subprocess.run(
+        ["git", "-C", str(APP_ROOT), "log", "--no-merges", "--date=short",
+         f"--format={fmt}{RECORD}"],
+        capture_output=True, text=True, check=True).stdout
+    result = []
+    for rec in out.split(RECORD):
+        rec = rec.strip("\n")
+        if not rec:
+            continue
+        sha, date, subject, trailers = rec.split(FIELD)
+        result.append({"commit": sha, "date": date, "subject": subject,
+                       "trailers": [t.strip() for t in trailers.split("\x1d") if t.strip()]})
+    return result
+
+
+def entries(since: str | None = None) -> list[dict]:
+    """Newest first: {date, kind, text, commit}. kind is None for commits from
+    before the convention."""
+    all_commits = commits()
+    tagged = [i for i, c in enumerate(all_commits) if c["trailers"]]
+    convention_start = tagged[-1] if tagged else len(all_commits)
+    out = []
+    for i, c in enumerate(all_commits):
+        if since and c["date"] < since:
+            continue
+        if i > convention_start:
+            out.append({"date": c["date"], "kind": None, "text": c["subject"],
+                        "commit": c["commit"]})
+            continue
+        for t in c["trailers"]:
+            kind, _, text = t.partition(":")
+            kind = kind.strip().capitalize()
+            if kind not in KINDS:
+                print(f"commit {c['commit']}: unknown changelog kind {kind!r}", file=sys.stderr)
+                continue
+            out.append({"date": c["date"], "kind": kind, "text": text.strip() or c["subject"],
+                        "commit": c["commit"]})
+    return out
+
+
+def markdown(items: list[dict]) -> str:
+    lines = ["# Changelog", ""]
+    current = [i for i in items if i["kind"]]
+    earlier = [i for i in items if not i["kind"]]
+    for date in dict.fromkeys(i["date"] for i in current):
+        lines += [f"## {date}", ""]
+        day = [i for i in current if i["date"] == date]
+        for kind in KINDS:
+            texts = [i["text"] for i in day if i["kind"] == kind]
+            if texts:
+                lines += [f"### {kind}", ""] + [f"- {t}" for t in texts] + [""]
+    if earlier:
+        lines += ["## Earlier", "", "Before changes were marked for this list, every commit:", ""]
+        lines += [f"- {i['date']}: {i['text']}" for i in earlier] + [""]
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--since", help="only changes on or after this date (YYYY-MM-DD)")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args()
+    items = entries(args.since)
+    print(json.dumps(items, indent=2) if args.as_json else markdown(items), end="\n")
+
+
+if __name__ == "__main__":
+    main()

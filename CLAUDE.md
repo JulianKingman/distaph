@@ -1,32 +1,48 @@
 # Distaph: notes for working in this repository
 
-## Changelog
+## Changelog: the git history is the only source
 
-`CHANGELOG.md` lists what changed, for the person using the app. Keep it up
-to date as part of the work, not as a separate chore afterwards.
+There is no changelog file. What changed is recorded once, in commit
+messages, and `distaph changelog` (scripts/changelog) presents it: as
+Markdown, or with `--json` for anything else that shows it, such as an
+in-app list. Never write changes down anywhere else.
 
-**When to add an entry.** In the same commit as any change someone would
-notice when using Distaph: a new feature, a change in how something works or
-reads, a fix to something that was broken, something taken away. Skip
-changes nobody would notice: refactors, tests, specs on their own, build
-scripts, comments.
+**Which commits get an entry.** Any change someone would notice when using
+Distaph: something new, something that works or reads differently, a fix to
+something that was broken, something taken away. Not refactors, tests, specs
+on their own, build scripts or comments.
 
-**Where.** At the top, under today's date (`## YYYY-MM-DD`, the day it lands
-on `main`). If today's section already exists, add to it. Inside a day, use
-only the headings that have entries, in this order: `### Added`,
-`### Changed`, `### Fixed`, `### Removed`.
+**How.** End the commit message with a `Changelog:` line, in the same last
+paragraph as the `Co-Authored-By:` line (git only reads these "trailers"
+from the last paragraph):
 
-**How to write an entry.**
-- One bullet per change, written for someone using the app, not someone
-  reading the code. Say what they'll see or can now do, and where in the app
-  ("in Settings › Footage sources"), not which file, command or function
-  changed.
-- Plain words, no jargon. For a fix, say what went wrong before, briefly.
-- No personal details or the user's own projects, footage or names as
-  examples. Keep it generic: the repository is public.
-- Several commits that make up one feature are one entry. Refine an existing
-  entry from the same day instead of adding a second one.
-- If a spec in `specs/` covers the change, entries don't need to repeat it.
+```
+Dropping footage asks: watch the folder or import a copy
 
-**Before you commit,** check the diff of `CHANGELOG.md` reads well next to
-the entries around it.
+Longer explanation for people reading the code, as usual.
+
+Changelog: Added
+Changelog: Changed: Dropping footage no longer starts watching a folder without asking
+Co-Authored-By: ...
+```
+
+- The kind is one of `Added`, `Changed`, `Fixed`, `Removed`.
+- `Changelog: Added` alone uses the commit's subject line as the entry, so
+  write that subject for someone using the app. Add text after a second
+  colon when the subject is written for developers, or when one commit makes
+  several changes worth listing (one line each).
+- Entries say what someone will see or can now do, and where in the app
+  ("in Settings › Footage sources"), not which file or function changed.
+  Plain words. For a fix, briefly say what went wrong before.
+- No personal details, and none of the user's own projects, footage or names
+  as examples: the repository is public.
+- One feature built over several commits: mark the commit that makes it
+  usable, not every step.
+- Forgot one? Commits that are already pushed aren't rewritten. Mention it in
+  the next commit's `Changelog:` line instead.
+
+Check what the result looks like with `scripts/changelog --since <date>`
+before committing.
+
+Commits from before this convention have no `Changelog:` line; the command
+lists them as they are, under "Earlier".
