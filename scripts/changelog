@@ -51,7 +51,7 @@ def entries(since: str | None = None) -> list[dict]:
     before the convention."""
     all_commits = commits()
     tagged = [i for i, c in enumerate(all_commits) if c["trailers"]]
-    convention_start = tagged[-1] if tagged else len(all_commits)
+    convention_start = tagged[-1] if tagged else -1
     out = []
     for i, c in enumerate(all_commits):
         if since and c["date"] < since:

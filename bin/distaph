@@ -9,7 +9,7 @@ main way in; this is for scripting, Claude, and when you'd rather type.
   distaph <command> ...   run a script: process, scan, search, video, build,
                           validate, notes, transcribe, caption, summarize, suggest, dupes,
                           thumbs, embed, export-facts, import-facts,
-                          import-projects, restore-names, download-model
+                          import-projects, restore-names, download-model, changelog
 """
 
 import os
