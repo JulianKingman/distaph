@@ -9,10 +9,11 @@ it from iCloud when it's stored there. For long videos that takes minutes.
 Distaph only finds out afterwards that a video was already in the library
 (spec 18), so the wait was for nothing.
 
-The drag itself tells Distaph almost nothing: for each video, Photos offers
-only "a movie" (checked in the log of a real drag). The one other clue is
-probably the video's name, which apps usually give with a drag. That isn't
-confirmed yet, so the first step records it.
+The drop as SwiftUI hands it over says only "a movie" for each video, with
+no name. But the drag itself (its pasteboard, checked after a real drag)
+carries much more: each video's file name, and a Photos reference whose
+`localIdentifier` is the video's exact ID in the Photos library. Distaph
+reads that when the drop happens.
 
 ## What changes
 
@@ -22,10 +23,9 @@ The first time it's needed, macOS asks whether Distaph may read your Photos
 library. If you allow it, for each video dragged from Photos, before asking
 for the export, Distaph:
 
-1. takes the name the drag gives (for example `IMG_1234`),
-2. finds the videos in your Photos library with that original file name,
-3. reads each one's exact file size and recording date. This needs no
-   download.
+1. takes the video's Photos ID from the drag,
+2. asks Photos for that video's original file name, exact file size and
+   recording date. This needs no download.
 
 Then it asks the engine whether a clip in the library has the **same name**
 (allowing for a " 2" Distaph added to avoid a clash), the **exact same
@@ -47,10 +47,8 @@ library…". It's quick, because Photos answers from its own records.
 
 It exports, as today, when:
 
-- the drag gives no name, or the video isn't in your Photos library (it
-  came from another app);
-- several videos in Photos share that name and Distaph can't tell which one
-  was dragged, unless they all match the same clip;
+- the drag carries no Photos ID (it came from another app), or the number
+  of IDs doesn't line up with the dropped items;
 - the video was edited in Photos (trimmed, filtered): Photos would export
   the edited version, which is a different file;
 - no clip matches.
@@ -67,11 +65,11 @@ It exports, as today, when:
   Photos for videos already in your library, so every video was exported."
   It doesn't fall back to matching by name only.
 
-### 5. The log records names
+### 5. The log records names and IDs
 
-Each dragged item's name goes into the drop log along with what it offers
-(Console, subsystem "Distaph", category "drop"), so a real drag confirms the
-name is there.
+Each dragged item's name and Photos ID go into the drop log along with what it offers
+(Console, subsystem "Distaph", category "drop"), so a real drag shows what was
+found.
 
 ## Engine changes
 

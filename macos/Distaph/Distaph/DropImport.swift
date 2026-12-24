@@ -116,13 +116,23 @@ final class OneAnswer<T: Sendable>: @unchecked Sendable {
 extension AppModel {
     /// Everything that was dragged in, sorted into files on disk and videos
     /// handed over by an app.
-    func receiveDrop(_ providers: [NSItemProvider]) async {
+    ///
+    /// `photosIDs`: each dragged item's ID in the Photos library, from
+    /// PhotosLookup.dragIDs() at the moment of the drop, in the same order.
+    func receiveDrop(_ providers: [NSItemProvider], photosIDs: [String?] = []) async {
+        // Items and IDs line up only when there's one ID per item.
+        var ids: [ObjectIdentifier: String] = [:]
+        if photosIDs.count == providers.count {
+            for (p, id) in zip(providers, photosIDs) { if let id { ids[ObjectIdentifier(p)] = id } }
+        } else if !photosIDs.isEmpty {
+            log.error("drag has \(photosIDs.count) pasteboard items for \(providers.count) dropped items; not checking Photos")
+        }
         var urls: [URL] = []
         var promised: [(NSItemProvider, String)] = []
         var notVideo: [String] = []
         for p in providers {
             let types = p.registeredTypeIdentifiers
-            log.notice("drop item \(p.suggestedName ?? "(no name)", privacy: .public) offers: \(types.joined(separator: ", "), privacy: .public)")
+            log.notice("drop item \(p.suggestedName ?? "(no name)", privacy: .public), Photos ID \(ids[ObjectIdentifier(p)] ?? "none", privacy: .public), offers: \(types.joined(separator: ", "), privacy: .public)")
             if Self.isFileOnDisk(types) {
                 if let data = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
                    let u = URL(dataRepresentation: data, relativeTo: nil) {
@@ -142,7 +152,7 @@ extension AppModel {
         var photosProblem: PhotosProblem?
         var inPhotos = false
         if !promised.isEmpty {
-            let check = await skipKnownPhotos(promised)
+            let check = await skipKnownPhotos(promised, photosIDs: ids)
             guard !check.cancelled else { return }
             promised = check.export
             notExported = check.known
@@ -233,14 +243,13 @@ extension AppModel {
 
     /// Videos an app will export: those Photos knows and the library already
     /// has aren't asked for (specs/19). When Distaph can't tell, it exports.
-    private func skipKnownPhotos(_ promised: [(NSItemProvider, String)]) async
+    private func skipKnownPhotos(_ promised: [(NSItemProvider, String)],
+                                 photosIDs: [ObjectIdentifier: String]) async
         -> (export: [(NSItemProvider, String)], known: [KnownVideo], problem: PhotosProblem?,
             inPhotos: Bool, cancelled: Bool) {
-        let stem: (NSItemProvider) -> String? = { p in
-            p.suggestedName.map { ($0 as NSString).deletingPathExtension.lowercased() }
-        }
-        let stems = Set(promised.compactMap { stem($0.0) })
-        guard !stems.isEmpty else { return (promised, [], nil, false, false) }
+        let idOf: (NSItemProvider) -> String? = { photosIDs[ObjectIdentifier($0)] }
+        let ids = promised.compactMap { idOf($0.0) }
+        guard !ids.isEmpty else { return (promised, [], nil, false, false) }
 
         checking = Checking(inPhotos: true)
         defer { checking = nil }
@@ -250,52 +259,42 @@ extension AppModel {
         }
         defer { reveal.cancel() }
 
-        let infos: [String: [PhotosLookup.Info]]
+        let infos: [String: PhotosLookup.Info]
         do {
-            infos = try await PhotosLookup.videos(named: stems)
+            infos = try await PhotosLookup.videos(ids: ids)
         } catch PhotosLookup.Failure.notAllowed {
-            return (promised, [], .notAllowed, false, checking?.cancelled == true)
+            return (promised, [], .notAllowed, true, checking?.cancelled == true)
         } catch {
             log.error("Photos lookup failed: \(String(describing: error), privacy: .public)")
-            return (promised, [], .sizesUnreadable, false, checking?.cancelled == true)
+            return (promised, [], .sizesUnreadable, true, checking?.cancelled == true)
         }
-        if checking?.cancelled == true { return (promised, [], nil, false, true) }
+        if checking?.cancelled == true { return (promised, [], nil, true, true) }
 
-        // Every Photos video with the dragged name is asked about; a drag is
-        // skipped only when all of them are the same clip and none is edited.
-        var items: [[String: Any]] = []
+        // Edited videos would be exported as edited, a different file: ask
+        // only about unedited ones.
         let iso = ISO8601DateFormatter()
-        for (i, (p, _)) in promised.enumerated() {
-            guard let s = stem(p), let found = infos[s], !found.contains(where: \.edited) else { continue }
-            for (j, info) in found.enumerated() {
-                var item: [String: Any] = ["key": "\(i)/\(j)", "name": info.name, "bytes": info.bytes]
-                item["recorded"] = info.recorded.map { iso.string(from: $0) } ?? NSNull()
-                items.append(item)
-            }
+        let items: [[String: Any]] = infos.filter { !$0.value.edited }.map { id, info in
+            ["key": id, "name": info.name, "bytes": info.bytes,
+             "recorded": info.recorded.map { iso.string(from: $0) } ?? NSNull()]
         }
-        let inPhotos = promised.contains { stem($0.0).flatMap { infos[$0] } != nil }
-        guard !items.isEmpty else { return (promised, [], nil, inPhotos, false) }
+        guard !items.isEmpty else { return (promised, [], nil, true, false) }
         guard let answers = await perform("imports.match_photos", ["items": items],
                                           as: [String: PhotosMatch?].self) else {
-            return (promised, [], nil, inPhotos, checking?.cancelled == true)
+            return (promised, [], nil, true, checking?.cancelled == true)
         }
-        if checking?.cancelled == true { return (promised, [], nil, inPhotos, true) }
+        if checking?.cancelled == true { return (promised, [], nil, true, true) }
 
         var export: [(NSItemProvider, String)] = []
         var known: [KnownVideo] = []
-        for (i, entry) in promised.enumerated() {
-            let count = stem(entry.0).flatMap { infos[$0] }?.count ?? 0
-            let matches = (0..<count).map { answers["\(i)/\($0)"] ?? nil }
-            let ids = Set(matches.compactMap { $0?.clipId })
-            if count > 0, ids.count == 1, !matches.contains(where: { $0 == nil }), let m = matches[0] {
-                known.append(KnownVideo(path: "photos:\(i):\(entry.0.suggestedName ?? "")",
-                                        clipId: m.clipId, name: m.name))
-                log.notice("not exporting \(entry.0.suggestedName ?? "", privacy: .public): already \(m.clipId, privacy: .public)")
+        for entry in promised {
+            if let id = idOf(entry.0), let m = answers[id] ?? nil {
+                known.append(KnownVideo(path: "photos:\(id)", clipId: m.clipId, name: m.name))
+                log.notice("not exporting \(infos[id]?.name ?? id, privacy: .public): already \(m.clipId, privacy: .public)")
             } else {
                 export.append(entry)
             }
         }
-        return (export, known, nil, inPhotos, false)
+        return (export, known, nil, true, false)
     }
 
     /// Ask the engine what the drop means. Checking each video against the

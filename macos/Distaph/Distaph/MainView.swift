@@ -60,7 +60,8 @@ struct MainView: View {
             }
         }
         .onDrop(of: [.fileURL, .movie], isTargeted: $dropTargeted) { providers in
-            Task { await model.receiveDrop(providers) }
+            let ids = PhotosLookup.dragIDs()  // now, before the drag pasteboard changes
+            Task { await model.receiveDrop(providers, photosIDs: ids) }
             return true
         }
         .overlay {
