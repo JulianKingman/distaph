@@ -23,16 +23,27 @@ enum PhotosLookup {
 
     enum Failure: Error { case notAllowed, sizesUnreadable }
 
-    /// The Photos IDs of what's being dropped, one per dragged item in order
-    /// (nil for an item that isn't from Photos). Read while the drop is
-    /// happening, before the drag pasteboard changes.
-    @MainActor static func dragIDs() -> [String?] {
-        let type = NSPasteboard.PasteboardType("com.apple.photos.object-reference.asset")
+    /// What's being dropped, one entry per dragged item in order: its Photos
+    /// ID if it comes from Photos, its file if it's already on disk. Read
+    /// while the drop is happening, before the drag pasteboard changes.
+    @MainActor static func dragItems() -> [DragItem] {
+        let ref = NSPasteboard.PasteboardType("com.apple.photos.object-reference.asset")
         return (NSPasteboard(name: .drag).pasteboardItems ?? []).map { item in
-            guard let data = item.data(forType: type),
-                  let ref = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
-            else { return nil }
-            return ref["localIdentifier"] as? String
+            let types = item.types.map(\.rawValue)
+            var id: String?
+            if let data = item.data(forType: ref),
+               let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
+                id = plist["localIdentifier"] as? String
+            }
+            // A file already on disk, not one an app has yet to write. (Photos
+            // also puts a file URL on the drag, but it points at a preview.)
+            var file: URL?
+            if AppModel.isFileOnDisk(types), let s = item.string(forType: .fileURL) {
+                // Finder hands over a reference ("file:///.file/id=…"); turn
+                // it into the file's path.
+                file = URL(string: s).flatMap { ($0 as NSURL).filePathURL }
+            }
+            return DragItem(photosID: id, file: file)
         }
     }
 
@@ -74,4 +85,10 @@ enum PhotosLookup {
             return out
         }.value
     }
+}
+
+/// One item on the drag pasteboard, in the order the drop lists them.
+struct DragItem: Sendable {
+    var photosID: String?
+    var file: URL?
 }

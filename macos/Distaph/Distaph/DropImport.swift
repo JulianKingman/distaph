@@ -117,23 +117,32 @@ extension AppModel {
     /// Everything that was dragged in, sorted into files on disk and videos
     /// handed over by an app.
     ///
-    /// `photosIDs`: each dragged item's ID in the Photos library, from
-    /// PhotosLookup.dragIDs() at the moment of the drop, in the same order.
-    func receiveDrop(_ providers: [NSItemProvider], photosIDs: [String?] = []) async {
-        // Items and IDs line up only when there's one ID per item.
+    /// `dragItems`: what the drag itself says about each item (its Photos ID,
+    /// or its file on disk), from PhotosLookup.dragItems() at the moment of
+    /// the drop, in the same order.
+    func receiveDrop(_ providers: [NSItemProvider], dragItems: [DragItem] = []) async {
+        // SwiftUI's items only say "a movie", even for a file from Finder; the
+        // drag itself says which are files on disk and which are from Photos.
+        // They line up only when there's one drag item per dropped item.
         var ids: [ObjectIdentifier: String] = [:]
-        if photosIDs.count == providers.count {
-            for (p, id) in zip(providers, photosIDs) { if let id { ids[ObjectIdentifier(p)] = id } }
-        } else if !photosIDs.isEmpty {
-            log.error("drag has \(photosIDs.count) pasteboard items for \(providers.count) dropped items; not checking Photos")
+        var files: [ObjectIdentifier: URL] = [:]
+        if dragItems.count == providers.count {
+            for (p, d) in zip(providers, dragItems) {
+                if let id = d.photosID { ids[ObjectIdentifier(p)] = id }
+                if let f = d.file { files[ObjectIdentifier(p)] = f }
+            }
+        } else {
+            log.error("drag has \(dragItems.count) pasteboard items for \(providers.count) dropped items; can't tell files from Photos videos")
         }
         var urls: [URL] = []
         var promised: [(NSItemProvider, String)] = []
         var notVideo: [String] = []
         for p in providers {
             let types = p.registeredTypeIdentifiers
-            log.notice("drop item \(p.suggestedName ?? "(no name)", privacy: .public), Photos ID \(ids[ObjectIdentifier(p)] ?? "none", privacy: .public), offers: \(types.joined(separator: ", "), privacy: .public)")
-            if Self.isFileOnDisk(types) {
+            log.notice("drop item \(p.suggestedName ?? "(no name)", privacy: .public), Photos ID \(ids[ObjectIdentifier(p)] ?? "none", privacy: .public), file \(files[ObjectIdentifier(p)]?.path ?? "none", privacy: .public), offers: \(types.joined(separator: ", "), privacy: .public)")
+            if let f = files[ObjectIdentifier(p)] {
+                urls.append(f)
+            } else if Self.isFileOnDisk(types) {
                 if let data = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
                    let u = URL(dataRepresentation: data, relativeTo: nil) {
                     urls.append(u)
