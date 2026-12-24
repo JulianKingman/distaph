@@ -290,3 +290,97 @@ def test_photos_match_allows_the_clash_suffix_and_skips_deleted_clips(env, tmp_p
     assert imports.match_photos(conn, [item])["k"]["clip_id"] == clip_id
     conn.execute("UPDATE clip SET removed_at = '2026-01-01' WHERE id = ?", (clip_id,))
     assert imports.match_photos(conn, [item])["k"] is None
+
+
+# ---------------------------------------------------------------- moving (specs/20)
+
+def day_dir(env):
+    return env.footage / "Distaph Imports" / time.strftime("%Y-%m-%d")
+
+
+def test_moving_on_the_same_disk_renames_and_removes_the_emptied_folder(env, tmp_path):
+    card = tmp_path / "card"
+    (card / "sub").mkdir(parents=True)
+    (card / "a.mov").write_bytes(b"aaa")
+    (card / "sub" / "b.mp4").write_bytes(b"bbb")
+    (card / ".DS_Store").write_bytes(b"x")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "c.mov").write_bytes(b"ccc")
+    (other / "notes.txt").write_text("stays")
+    r = imports.import_files(cfg_of(env), db_of(env), [str(card), str(other / "c.mov")],
+                             move=[str(card), str(other / "c.mov")])
+    assert r["errors"] == []
+    assert all(x["moved"] for x in r["imported"])
+    assert (day_dir(env) / "card" / "sub" / "b.mp4").read_bytes() == b"bbb"
+    assert (day_dir(env) / "c.mov").read_bytes() == b"ccc"
+    assert not card.exists()  # nothing left in it
+    assert (other / "notes.txt").exists() and not (other / "c.mov").exists()
+
+
+def test_a_folder_with_other_files_stays_when_its_videos_move(env, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    (card / "a.mov").write_bytes(b"aaa")
+    (card / "photo.jpg").write_bytes(b"jpg")
+    imports.import_files(cfg_of(env), db_of(env), [str(card)], move=[str(card)])
+    assert (card / "photo.jpg").exists() and not (card / "a.mov").exists()
+
+
+def test_moving_from_another_disk_checks_the_copy_then_trashes_the_original(
+        env, tmp_path, monkeypatch):
+    trash = tmp_path / "my-trash"
+    trash.mkdir()
+    monkeypatch.setenv("DISTAPH_TRASH_DIR", str(trash))
+    monkeypatch.setattr(imports, "_same_disk", lambda a, b: False)
+    src = tmp_path / "card" / "a.mov"
+    src.parent.mkdir()
+    src.write_bytes(b"original")
+    r = imports.import_files(cfg_of(env), db_of(env), [str(src)], move=[str(src)])
+    assert r["errors"] == [] and r["imported"][0]["moved"]
+    assert (day_dir(env) / "a.mov").read_bytes() == b"original"
+    assert not src.exists() and (trash / "a.mov").read_bytes() == b"original"
+
+
+def test_a_copy_that_doesnt_match_leaves_the_original(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(imports, "_same_disk", lambda a, b: False)
+    monkeypatch.setattr(imports.shutil, "copy2",
+                        lambda a, b: Path(b).write_bytes(b"garbled!"))
+    src = tmp_path / "card" / "a.mov"
+    src.parent.mkdir()
+    src.write_bytes(b"original")
+    r = imports.import_files(cfg_of(env), db_of(env), [str(src)], move=[str(src)])
+    assert r["imported"] == [] and "didn't match" in r["errors"][0]["error"]
+    assert src.read_bytes() == b"original"
+    assert list(day_dir(env).iterdir()) == []
+
+
+def test_a_locked_folder_is_not_moved_from(env, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    (card / "a.mov").write_bytes(b"aaa")
+    card.chmod(0o555)
+    try:
+        r = imports.import_files(cfg_of(env), db_of(env), [str(card)], move=[str(card)])
+    finally:
+        card.chmod(0o755)
+    assert r["imported"] == [] and "can't be moved" in r["errors"][0]["error"]
+    assert (card / "a.mov").exists()
+
+
+def test_moving_leaves_videos_already_in_the_library_alone(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path)
+    r = imports.import_files(cfg_of(env), db_of(env), [str(copy)], move=[str(copy)])
+    assert r["imported"] == [] and r["already"][0]["clip_id"] == clip_id
+    assert copy.exists()
+
+
+def test_process_reports_moves(env, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    make_clip(card / "m.mov", duration=1, freq=660)
+    lst = tmp_path / "list.json"
+    lst.write_text(json.dumps({"paths": [str(card)], "move": [str(card)]}))
+    events = run_process(env, "--stages", "import", "--import-list", str(lst))
+    done = [e for e in events if e["event"] == "stage_done"]
+    assert done[0]["summary"] == "1 moved"

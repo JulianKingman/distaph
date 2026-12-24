@@ -3,9 +3,10 @@
 
 Per specs/16-drop-and-import.md: the "import" step of scripts/process, run
 before the scan. The list file holds {"paths": [...], "bring_back": [...]}:
-the paths are files, or folders whose videos are all copied; bring_back
+the paths are files, or folders whose videos are all copied; those also in
+"move" are moved instead (specs/20); bring_back
 names deleted clips whose footage may come back (specs/18). Videos already in
-the library are left out. Originals are never touched; files the app staged
+the library are left out. Originals not moved are never touched; files the app staged
 in the imports folder's .incoming are moved instead of copied.
 
 Usage: scripts/import-files --list FILE [--config PATH] [--db PATH] [--progress] [--json]
@@ -32,7 +33,7 @@ def main():
 
     cfg = load_config(args.config)
     lst = json.loads(Path(args.list_file).read_text())
-    paths, bring_back = lst["paths"], lst.get("bring_back", [])
+    paths, bring_back, move = lst["paths"], lst.get("bring_back", []), lst.get("move", [])
     conn = open_db(cfg, args.db)
     prog = Progress(args.progress, len(paths), "import")
 
@@ -42,14 +43,14 @@ def main():
 
     try:
         report = imports.import_files(cfg, conn, paths, progress=on_file,
-                                      bring_back=bring_back)
+                                      bring_back=bring_back, move=move)
     except ValueError as e:
         report = {"imported": [], "already": [], "errors": [{"error": str(e)}]}
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:
         for r in report["imported"]:
-            print(f"{r['from']} -> {r['to']}")
+            print(f"{r['from']} {'moved to' if r.get('moved') else '->'} {r['to']}")
         for r in report["already"]:
             print(f"{r['file']}: already in the library as {r['clip_id']}")
         for e in report["errors"]:

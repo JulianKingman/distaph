@@ -65,7 +65,11 @@ def emit(**event):
 
 def summarize(stage: str, r: dict) -> str:
     if stage == "import":
-        bits = [f"{len(r.get('imported', []))} imported"]
+        moved = sum(1 for x in r.get("imported", []) if x.get("moved"))
+        copied = len(r.get("imported", [])) - moved
+        bits = [f"{copied} imported"] if copied or not moved else []
+        if moved:
+            bits.append(f"{moved} moved")
         if r.get("already"):
             bits.append(f"{len(r['already'])} already in the library")
         return ", ".join(bits)

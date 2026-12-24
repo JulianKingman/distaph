@@ -17,7 +17,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from common import VIDEO_EXTS, fingerprint, resolve_path, source_for, sources
+from common import (VIDEO_EXTS, fingerprint, move_to_trash, resolve_path, source_for,
+                    sources)
 from engine.scan import PACKAGE_SUFFIXES
 
 DEFAULT_NAME = "Distaph Imports"
@@ -267,16 +268,37 @@ def _free_name(dest: Path) -> Path:
         n += 1
 
 
+def _same_disk(a: Path, b: Path) -> bool:
+    return os.stat(a).st_dev == os.stat(b).st_dev
+
+
+def _remove_if_empty(d: Path) -> None:
+    """Remove a folder, and folders inside it, that hold nothing but Finder's
+    own .DS_Store files."""
+    for root, dirs, files in os.walk(d, topdown=False):
+        r = Path(root)
+        if all(f == ".DS_Store" for f in files) and not any((r / x).exists() for x in dirs):
+            for f in files:
+                (r / f).unlink()
+            r.rmdir()
+
+
 def import_files(cfg, conn, paths: list[str], progress=None,
-                 bring_back: list[str] = ()) -> dict:
+                 bring_back: list[str] = (), move: list[str] = ()) -> dict:
     """Copy videos (files, or every video in a dropped folder) into today's
     folder in the imports folder. Files the app staged in .incoming are moved
     instead, since they are already copies. A dropped folder keeps its name
     and inside layout.
 
+    Paths also listed in `move` are moved, not copied (specs/20): renamed on
+    the same disk; from another disk copied, checked against the original,
+    and only then the original goes to the Trash. A dropped folder that's
+    left empty is removed.
+
     A video already in the library is never copied again (specs/18); a
-    staged one is thrown away. One matching a deleted clip is copied only
-    when that clip is in bring_back, and the clip is then no longer deleted.
+    staged one is thrown away, an original is left alone. One matching a
+    deleted clip is copied only when that clip is in bring_back, and the clip
+    is then no longer deleted.
     """
     f = folder(cfg)
     if not f["available"]:
@@ -284,24 +306,30 @@ def import_files(cfg, conn, paths: list[str], progress=None,
     root = Path(f["path"])
     day = root / time.strftime("%Y-%m-%d")
     incoming = (root / INCOMING).resolve()
+    moving = {Path(m).expanduser().resolve() for m in move}
 
-    work: list[tuple[Path, Path]] = []  # (from, to before de-duplicating)
+    work: list[tuple[Path, Path, bool]] = []  # (from, to before de-duplicating, move it)
+    emptied: list[Path] = []  # moved folders, removed if nothing is left in them
     for raw in paths:
         p = Path(raw).expanduser().resolve()
+        mv = p in moving
         if p.is_dir():
             for v in _videos(p):
-                work.append((v, day / p.name / v.relative_to(p)))
+                work.append((v, day / p.name / v.relative_to(p), mv))
+            if mv:
+                emptied.append(p)
         elif p.is_file():
-            work.append((p, day / p.name))
+            work.append((p, day / p.name, mv))
         else:
             raise ValueError(f"not found: {p}")
 
     imported, already, errors = [], [], []
-    for i, (src, dest) in enumerate(work):
+    for i, (src, dest, mv) in enumerate(work):
         if progress:
             progress(i, len(work), src.name)
         try:
-            m = library_match(conn, fingerprint(src))
+            fp = fingerprint(src)
+            m = library_match(conn, fp)
             if m and (not m["deleted"] or m["clip_id"] not in bring_back):
                 already.append({"file": str(src), "clip_id": m["clip_id"]})
                 if incoming in src.parents:
@@ -311,25 +339,52 @@ def import_files(cfg, conn, paths: list[str], progress=None,
                     except OSError:
                         pass
                 continue
+            if mv and not os.access(src.parent, os.W_OK):
+                errors.append({"file": str(src), "error":
+                               "can't be moved: its folder can't be changed (locked, or a read-only disk)"})
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest = _free_name(dest)
             partial = dest.with_name(f".{dest.name}.partial")
+            entry = {"from": str(src), "to": str(dest)}
             if incoming in src.parents:
                 shutil.move(str(src), partial)
                 try:
                     src.parent.rmdir()
                 except OSError:
                     pass
+                partial.rename(dest)
+            elif mv and _same_disk(src, dest.parent):
+                os.rename(src, dest)  # same disk: instant
+                entry["moved"] = True
             else:
                 shutil.copy2(src, partial)  # keeps the file's dates
-            partial.rename(dest)
-            imported.append({"from": str(src), "to": str(dest)})
+                if mv:
+                    if partial.stat().st_size != src.stat().st_size or fingerprint(partial) != fp:
+                        partial.unlink()
+                        errors.append({"file": str(src), "error":
+                                       "the copy didn't match the original, so it was left where it was"})
+                        continue
+                    partial.rename(dest)
+                    try:
+                        move_to_trash(str(src))
+                    except RuntimeError as e:
+                        imported.append(entry)
+                        errors.append({"file": str(src), "error":
+                                       f"copied, but the original is still there: {e}"})
+                        continue
+                    entry["moved"] = True
+                else:
+                    partial.rename(dest)
+            imported.append(entry)
             if m:  # a deleted clip, brought back: the scan links the copy to it
                 conn.execute("UPDATE clip SET removed_at = NULL WHERE id = ?",
                              (m["clip_id"],))
                 imported[-1]["brought_back"] = m["clip_id"]
         except OSError as e:
             errors.append({"file": str(src), "error": e.strerror or str(e)})
+    for d in emptied:
+        _remove_if_empty(d)
     if progress:
         progress(len(work), len(work), "")
     return {"folder": str(root), "imported": imported, "already": already,

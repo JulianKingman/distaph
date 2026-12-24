@@ -401,8 +401,11 @@ class Server:
                                      received=a.get("received", []))
         if cmd == "sources.take_drop":
             # The user's answer to a drop: folders to watch and paths to
-            # import. One job does it all, then scans (specs/16).
-            watch, take = a.get("watch", []), a.get("import", [])
+            # import (copied, or moved when also in "move"). One job does it
+            # all, then scans (specs/16, specs/20).
+            watch, take, move = a.get("watch", []), a.get("import", []), a.get("move", [])
+            if set(move) - set(take):
+                raise ValueError("every path to move must also be in import")
             bring_back = a.get("bring_back", [])
             for f in watch:
                 if not imports.can_watch(Path(f)):
@@ -422,7 +425,8 @@ class Server:
                 self.changed("new source(s) from a drop")
             if take:
                 lst = jobs.jobs_dir(self.cfg) / f"import-{time.strftime('%Y%m%d-%H%M%S')}.json"
-                lst.write_text(json.dumps({"paths": take, "bring_back": bring_back}))
+                lst.write_text(json.dumps({"paths": take, "bring_back": bring_back,
+                                           "move": move}))
                 job = jobs.start(self.cfg, "process",
                                  ["--stages", "import,scan,thumbnails", "--import-list", str(lst)],
                                  kind="scan")

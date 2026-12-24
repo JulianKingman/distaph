@@ -2,7 +2,8 @@
 // footage that's already in the library (specs/18-already-in-library.md).
 //
 // Footage already in a watched folder is scanned straight away. Anything else
-// gets a question: watch the folder it's in, or import a copy. Apps that don't
+// gets a question: watch the folder it's in, import a copy, or move it into
+// the imports folder (specs/20-move-dropped-footage.md). Apps that don't
 // hand over a file on disk (Photos writes a copy only when asked) can only be
 // imported; for those we ask for the movie itself, never a file location,
 // because Photos answers a request for a file location with a still image.
@@ -61,7 +62,7 @@ struct Checking: Equatable {
     var cancelled = false
 }
 
-enum DropChoice: Hashable { case watch, importCopy, skip }
+enum DropChoice: Hashable { case watch, importCopy, move, skip }
 
 /// What the "receiving" card shows while an app exports dropped videos.
 struct Receiving: Equatable {
@@ -323,10 +324,12 @@ extension AppModel {
     }
 
     /// The user's answer. One job watches, imports and scans.
-    func takeDrop(watch: [String], importing: [String], bringBack: [String] = [],
-                  leftOut: Int = 0) async {
+    /// `moving` is the part of `importing` to move rather than copy (specs/20).
+    func takeDrop(watch: [String], importing: [String], moving: [String] = [],
+                  bringBack: [String] = [], leftOut: Int = 0) async {
         guard let r = await perform("sources.take_drop",
-                                    ["watch": watch, "import": importing, "bring_back": bringBack],
+                                    ["watch": watch, "import": importing, "move": moving,
+                                     "bring_back": bringBack],
                                     as: TakenDrop.self) else { return }
         jobs["scan"] = FollowedJob(meta: r.job)
         var bits: [String] = []
@@ -334,7 +337,10 @@ extension AppModel {
             bits.append("Now watching " + watch.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
                         + ". Footage there stays where it is.")
         }
-        if !importing.isEmpty { bits.append("Importing copies…") }
+        let copying = importing.count - moving.count
+        if copying > 0 && !moving.isEmpty { bits.append("Importing: copying some, moving others…") }
+        else if copying > 0 { bits.append("Importing copies…") }
+        else if !moving.isEmpty { bits.append("Moving into the imports folder…") }
         if leftOut > 0 {
             bits.append(leftOut == 1 ? "1 video already in your library was left out."
                                      : "\(leftOut) videos already in your library were left out.")
@@ -576,6 +582,7 @@ struct DropSheet: View {
                     Picker("", selection: binding(g)) {
                         if g.canWatch { Text("Watch this folder").tag(DropChoice.watch) }
                         Text("Import a copy").tag(DropChoice.importCopy)
+                        Text("Move into imports").tag(DropChoice.move)
                         Text("Skip").tag(DropChoice.skip)
                     }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -583,7 +590,12 @@ struct DropSheet: View {
                         Text("This is a temporary folder, so it can only be imported.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if choice(g) == .importCopy { deletedList(g.deleted) }
+                    if choice(g) == .move {
+                        Text("The videos move into the imports folder. From another disk, each is copied and checked first, then the original goes to the Trash. Other files stay where they are.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if choice(g) == .importCopy || choice(g) == .move { deletedList(g.deleted) }
                 }
             }
 
@@ -699,7 +711,7 @@ struct DropSheet: View {
 
     private var needsImports: Bool {
         (importReceived && !receivedToImport.isEmpty)
-            || plan.outside.contains { choice($0) == .importCopy }
+            || plan.outside.contains { choice($0) == .importCopy || choice($0) == .move }
     }
 
     /// Received copies worth importing: new ones, and deleted ones ticked.
@@ -712,15 +724,19 @@ struct DropSheet: View {
     private func finish(take: Bool) {
         var watch: [String] = []
         var importing: [String] = []
+        var moving: [String] = []
         var back: [String] = []
         var leftOut = drop.notExported.count
         if take {
             for g in plan.outside {
                 switch choice(g) {
                 case .watch: watch.append(g.folder)
-                case .importCopy:
+                case .importCopy, .move:
                     let ticked = g.deleted.filter { bringBack.contains($0.clipId) }
-                    if g.videos > 0 || !ticked.isEmpty { importing += g.dropped }
+                    if g.videos > 0 || !ticked.isEmpty {
+                        importing += g.dropped
+                        if choice(g) == .move { moving += g.dropped }
+                    }
                     back += ticked.map(\.clipId)
                     leftOut += g.known.count
                 case .skip: break
@@ -738,7 +754,7 @@ struct DropSheet: View {
         Task {
             await model.discardReceived(discard)
             if !watch.isEmpty || !importing.isEmpty || !plan.scan.isEmpty {
-                await model.takeDrop(watch: watch, importing: importing, bringBack: back,
+                await model.takeDrop(watch: watch, importing: importing, moving: moving, bringBack: back,
                                      leftOut: leftOut)
             }
         }

@@ -661,7 +661,7 @@ enum Fmt {
     }
 
     static let stageNames: [String: String] = [
-        "import": "Importing copies", "scan": "Finding footage", "thumbnails": "Making thumbnails",
+        "import": "Importing", "scan": "Finding footage", "thumbnails": "Making thumbnails",
         "transcribe": "Transcribing", "caption": "Describing frames",
         "summarize": "Summarizing clips",
         "suggest": "Suggesting projects", "duplicates": "Looking for duplicates",
