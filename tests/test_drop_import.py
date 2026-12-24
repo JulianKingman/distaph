@@ -264,3 +264,29 @@ def test_process_reports_what_was_already_there(env, tmp_path):
     events = run_process(env, "--stages", "import", "--import-list", str(lst))
     done = [e for e in events if e["event"] == "stage_done"]
     assert done[0]["summary"] == "0 imported, 1 already in the library"
+
+
+def test_photos_videos_already_in_the_library_are_recognised_before_export(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path, name="IMG_0042.MOV")
+    conn = db_of(env)
+    size = copy.stat().st_size
+    conn.execute("UPDATE clip SET capture_date = '2026-03-01T10:00:00+00:00' WHERE id = ?",
+                 (clip_id,))
+    got = imports.match_photos(conn, [
+        {"key": "a", "name": "img_0042", "bytes": size, "recorded": "2026-03-01T10:00:03Z"},
+        {"key": "b", "name": "IMG_0042", "bytes": size + 1, "recorded": None},
+        {"key": "c", "name": "IMG_0043", "bytes": size, "recorded": None},
+        {"key": "d", "name": "IMG_0042", "bytes": size, "recorded": "2026-03-02T10:00:00Z"},
+        {"key": "e", "name": "IMG_0042", "bytes": size, "recorded": None}])
+    assert got["a"] == {"clip_id": clip_id, "name": "IMG_0042.MOV"}
+    assert got["e"] == got["a"]
+    assert got["b"] is None and got["c"] is None and got["d"] is None
+
+
+def test_photos_match_allows_the_clash_suffix_and_skips_deleted_clips(env, tmp_path):
+    copy, clip_id = scanned_twin(env, tmp_path, name="IMG_0050 2.MOV")
+    conn = db_of(env)
+    item = {"key": "k", "name": "IMG_0050", "bytes": copy.stat().st_size, "recorded": None}
+    assert imports.match_photos(conn, [item])["k"]["clip_id"] == clip_id
+    conn.execute("UPDATE clip SET removed_at = '2026-01-01' WHERE id = ?", (clip_id,))
+    assert imports.match_photos(conn, [item])["k"] is None

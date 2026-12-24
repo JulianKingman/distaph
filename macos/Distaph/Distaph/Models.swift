@@ -581,6 +581,12 @@ struct DropGroup: Decodable, Identifiable, Equatable {
     var id: String { folder }
 }
 
+/// A Photos video the library already has, found before export (specs/19).
+struct PhotosMatch: Decodable, Equatable {
+    let clipId: String
+    let name: String?
+}
+
 /// The same check for videos an app handed over.
 struct ReceivedCheck: Decodable, Equatable {
     let videos: Int

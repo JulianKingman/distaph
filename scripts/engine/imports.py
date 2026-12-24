@@ -14,6 +14,7 @@ import re
 import shutil
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from common import VIDEO_EXTS, fingerprint, resolve_path, source_for, sources
@@ -201,6 +202,56 @@ def plan_drop(cfg, conn, paths: list[str], progress=None,
         progress(len(found), len(found), "")
     return {"scan": scan, "outside": list(outside.values()), "skipped": skipped,
             "received": got, "imports": folder(cfg)}
+
+
+# ------------------------------------------------------------------ Photos
+
+CLASH_SUFFIX_RE = re.compile(r" \d+$")  # " 2", added by _free_name
+SAME_MOMENT_S = 5
+
+
+def _stem(name: str) -> str:
+    return CLASH_SUFFIX_RE.sub("", Path(name).stem).casefold()
+
+
+def _when(iso: str | None):
+    if not iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else None  # a date without a zone can't be compared
+
+
+def match_photos(conn, items: list[dict]) -> dict:
+    """Which videos in the Photos library are already clips, judged from
+    Photos' own records before any export (specs/19).
+
+    Each item: {key, name, bytes, recorded}. A clip matches when its file
+    name is the same (ignoring a " 2" Distaph added), its size is exactly the
+    same, and, when both have a recording date, those are within a few
+    seconds. Deleted clips don't count. Answers {key: {clip_id, name} | None}.
+    """
+    out = {}
+    for it in items:
+        found = set()
+        for r in conn.execute(
+                "SELECT id, source_name, capture_date, removed_at, merged_into FROM clip "
+                "WHERE size_bytes = ?", (int(it["bytes"]),)):
+            if not r["source_name"] or _stem(r["source_name"]) != _stem(it["name"]):
+                continue
+            a, b = _when(r["capture_date"]), _when(it.get("recorded"))
+            if a and b and abs((a - b).total_seconds()) > SAME_MOMENT_S:
+                continue
+            fp = conn.execute("SELECT fingerprint FROM clip WHERE id = ?",
+                              (r["id"],)).fetchone()[0]
+            m = library_match(conn, fp)  # follows a removed duplicate to the one kept
+            if m and not m["deleted"]:
+                found.add((m["clip_id"], m["name"]))
+        out[it["key"]] = ({"clip_id": next(iter(found))[0], "name": next(iter(found))[1]}
+                          if len(found) == 1 else None)
+    return out
 
 
 # ------------------------------------------------------------------ copying

@@ -27,14 +27,34 @@ struct PendingDrop: Identifiable {
     let id = UUID()
     let plan: DropPlan
     let received: [ReceivedFile]
+    /// Photos videos recognised before export, so never exported (specs/19).
+    var notExported: [KnownVideo] = []
+    /// Why Photos couldn't be checked, when it couldn't.
+    var photosProblem: PhotosProblem?
+
+    var known: [KnownVideo] { plan.known + notExported }
 
     /// Every dropped video is already in the library: nothing to ask, only
     /// to say so.
-    var allKnown: Bool { plan.newVideos == 0 && plan.deleted.isEmpty && !plan.known.isEmpty }
+    var allKnown: Bool { plan.newVideos == 0 && plan.deleted.isEmpty && !known.isEmpty }
+}
+
+enum PhotosProblem: Equatable {
+    case notAllowed, sizesUnreadable
+
+    var text: String {
+        switch self {
+        case .notAllowed:
+            "Allow Distaph to read your Photos library (System Settings › Privacy & Security › Photos) to skip exporting videos already in your library."
+        case .sizesUnreadable:
+            "Couldn't check Photos for videos already in your library, so every video was exported."
+        }
+    }
 }
 
 /// What the card shows while dropped videos are checked against the library.
 struct Checking: Equatable {
+    var inPhotos = false     // asking Photos, before any export
     var done = 0
     var total = 0
     var shown = false        // only after a moment, so a quick check doesn't flash
@@ -102,7 +122,7 @@ extension AppModel {
         var notVideo: [String] = []
         for p in providers {
             let types = p.registeredTypeIdentifiers
-            log.notice("drop item offers: \(types.joined(separator: ", "), privacy: .public)")
+            log.notice("drop item \(p.suggestedName ?? "(no name)", privacy: .public) offers: \(types.joined(separator: ", "), privacy: .public)")
             if Self.isFileOnDisk(types) {
                 if let data = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
                    let u = URL(dataRepresentation: data, relativeTo: nil) {
@@ -118,8 +138,19 @@ extension AppModel {
         }
 
         var received: [ReceivedFile] = []
+        var notExported: [KnownVideo] = []
+        var photosProblem: PhotosProblem?
+        var inPhotos = false
         if !promised.isEmpty {
-            let fromPhotos = promised.contains { $0.0.registeredTypeIdentifiers.contains { $0.hasPrefix("com.apple.photos") } }
+            let check = await skipKnownPhotos(promised)
+            guard !check.cancelled else { return }
+            promised = check.export
+            notExported = check.known
+            photosProblem = check.problem
+            inPhotos = check.inPhotos
+        }
+        if !promised.isEmpty {
+            let fromPhotos = inPhotos || promised.contains { $0.0.registeredTypeIdentifiers.contains { $0.hasPrefix("com.apple.photos") } }
             receiving = Receiving(app: fromPhotos ? "Photos" : "the app", total: promised.count)
             receivingCancelled = false
             defer { receiving = nil; receivingProgress = nil }
@@ -174,8 +205,9 @@ extension AppModel {
             }
         }
 
-        guard !urls.isEmpty || !received.isEmpty else {
+        guard !urls.isEmpty || !received.isEmpty || !notExported.isEmpty else {
             if !notVideo.isEmpty { notice = "Nothing to add: only videos can be added." }
+            if let photosProblem { alert = photosProblem.text }
             return
         }
         guard let plan = await checkDrop(urls: urls, received: received) else {
@@ -183,18 +215,87 @@ extension AppModel {
             return
         }
         let skipped = plan.skipped.count + notVideo.count
-        if plan.outside.isEmpty && received.isEmpty {
+        if plan.outside.isEmpty && received.isEmpty && notExported.isEmpty {
             if !plan.scan.isEmpty { await takeDrop(watch: [], importing: []) }
+            if let photosProblem { alert = photosProblem.text }
             if skipped > 0 { notice = "Skipped \(skipped) item(s) that aren't video." }
             return
         }
-        let drop = PendingDrop(plan: plan, received: received)
+        let drop = PendingDrop(plan: plan, received: received, notExported: notExported,
+                               photosProblem: photosProblem)
         if drop.allKnown {
             // Nothing to copy: the app's received copies aren't needed.
             await discardReceived(received)
             if !plan.scan.isEmpty { await takeDrop(watch: [], importing: []) }
         }
         pendingDrop = drop
+    }
+
+    /// Videos an app will export: those Photos knows and the library already
+    /// has aren't asked for (specs/19). When Distaph can't tell, it exports.
+    private func skipKnownPhotos(_ promised: [(NSItemProvider, String)]) async
+        -> (export: [(NSItemProvider, String)], known: [KnownVideo], problem: PhotosProblem?,
+            inPhotos: Bool, cancelled: Bool) {
+        let stem: (NSItemProvider) -> String? = { p in
+            p.suggestedName.map { ($0 as NSString).deletingPathExtension.lowercased() }
+        }
+        let stems = Set(promised.compactMap { stem($0.0) })
+        guard !stems.isEmpty else { return (promised, [], nil, false, false) }
+
+        checking = Checking(inPhotos: true)
+        defer { checking = nil }
+        let reveal = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { self?.checking?.shown = true }
+        }
+        defer { reveal.cancel() }
+
+        let infos: [String: [PhotosLookup.Info]]
+        do {
+            infos = try await PhotosLookup.videos(named: stems)
+        } catch PhotosLookup.Failure.notAllowed {
+            return (promised, [], .notAllowed, false, checking?.cancelled == true)
+        } catch {
+            log.error("Photos lookup failed: \(String(describing: error), privacy: .public)")
+            return (promised, [], .sizesUnreadable, false, checking?.cancelled == true)
+        }
+        if checking?.cancelled == true { return (promised, [], nil, false, true) }
+
+        // Every Photos video with the dragged name is asked about; a drag is
+        // skipped only when all of them are the same clip and none is edited.
+        var items: [[String: Any]] = []
+        let iso = ISO8601DateFormatter()
+        for (i, (p, _)) in promised.enumerated() {
+            guard let s = stem(p), let found = infos[s], !found.contains(where: \.edited) else { continue }
+            for (j, info) in found.enumerated() {
+                var item: [String: Any] = ["key": "\(i)/\(j)", "name": info.name, "bytes": info.bytes]
+                item["recorded"] = info.recorded.map { iso.string(from: $0) } ?? NSNull()
+                items.append(item)
+            }
+        }
+        let inPhotos = promised.contains { stem($0.0).flatMap { infos[$0] } != nil }
+        guard !items.isEmpty else { return (promised, [], nil, inPhotos, false) }
+        guard let answers = await perform("imports.match_photos", ["items": items],
+                                          as: [String: PhotosMatch?].self) else {
+            return (promised, [], nil, inPhotos, checking?.cancelled == true)
+        }
+        if checking?.cancelled == true { return (promised, [], nil, inPhotos, true) }
+
+        var export: [(NSItemProvider, String)] = []
+        var known: [KnownVideo] = []
+        for (i, entry) in promised.enumerated() {
+            let count = stem(entry.0).flatMap { infos[$0] }?.count ?? 0
+            let matches = (0..<count).map { answers["\(i)/\($0)"] ?? nil }
+            let ids = Set(matches.compactMap { $0?.clipId })
+            if count > 0, ids.count == 1, !matches.contains(where: { $0 == nil }), let m = matches[0] {
+                known.append(KnownVideo(path: "photos:\(i):\(entry.0.suggestedName ?? "")",
+                                        clipId: m.clipId, name: m.name))
+                log.notice("not exporting \(entry.0.suggestedName ?? "", privacy: .public): already \(m.clipId, privacy: .public)")
+            } else {
+                export.append(entry)
+            }
+        }
+        return (export, known, nil, inPhotos, false)
     }
 
     /// Ask the engine what the drop means. Checking each video against the
@@ -359,7 +460,8 @@ struct CheckingCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Checking for footage already in your library…").font(.headline)
+                Text(c.inPhotos ? "Checking Photos for videos already in your library…"
+                                : "Checking for footage already in your library…").font(.headline)
             }
             if c.total > 3 {
                 ProgressView(value: Double(c.done), total: Double(c.total))
@@ -401,13 +503,15 @@ struct DropSheet: View {
     // MARK: Everything's already there
 
     private var alreadyThere: some View {
-        let known = plan.known
+        let known = drop.known
         return VStack(alignment: .leading, spacing: 14) {
             Text(known.count == 1 ? "This video is already in your library"
                                   : "These \(known.count) videos are already in your library")
                 .font(.title3.bold())
-            Text("Nothing was copied.").foregroundStyle(.secondary)
+            Text(drop.notExported.isEmpty ? "Nothing was copied." : "Nothing was exported or copied.")
+                .foregroundStyle(.secondary)
             names(known.map(\.label))
+            photosProblemNote
             HStack {
                 Spacer()
                 Button("Show") {
@@ -438,7 +542,7 @@ struct DropSheet: View {
 
     private var question: some View {
         let count = plan.newVideos
-        let known = plan.known.count
+        let known = drop.known.count
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(count == 1 ? "This video isn't in a watched folder"
@@ -495,6 +599,7 @@ struct DropSheet: View {
                 }
             }
 
+            photosProblemNote
             Divider()
             if let problem = imports.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
@@ -511,7 +616,7 @@ struct DropSheet: View {
                 if known > 0 {
                     Button("Show the Ones Already There") {
                         finish(take: false)
-                        model.showInLibrary(plan.known.map(\.clipId))
+                        model.showInLibrary(drop.known.map(\.clipId))
                     }
                 }
                 Spacer()
@@ -525,6 +630,21 @@ struct DropSheet: View {
         .frame(width: 540)
         .onAppear {
             for g in plan.outside where choices[g.id] == nil { choices[g.id] = defaultChoice(g) }
+        }
+    }
+
+    @ViewBuilder private var photosProblemNote: some View {
+        if let p = drop.photosProblem {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(p.text, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if p == .notAllowed {
+                    Button("Open Privacy Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")!)
+                    }
+                }
+            }
         }
     }
 
@@ -585,7 +705,7 @@ struct DropSheet: View {
         var watch: [String] = []
         var importing: [String] = []
         var back: [String] = []
-        var leftOut = 0
+        var leftOut = drop.notExported.count
         if take {
             for g in plan.outside {
                 switch choice(g) {

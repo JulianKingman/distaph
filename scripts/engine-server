@@ -438,6 +438,9 @@ class Server:
             return imports.folder(self.cfg)
         if cmd == "imports.incoming":
             return {"path": str(imports.incoming_dir(cfg))}
+        if cmd == "imports.match_photos":
+            # Photos videos already in the library, before exporting them (specs/19).
+            return imports.match_photos(c, a["items"])
         if cmd == "imports.discard":
             imports.discard_incoming(cfg, a["paths"])
             return None
