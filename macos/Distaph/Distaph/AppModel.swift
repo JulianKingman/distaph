@@ -167,6 +167,8 @@ final class AppModel {
     var libraryShowIDs: [String]?
     @ObservationIgnored var receivingProgress: Progress?
     @ObservationIgnored var receivingCancelled = false
+    /// Ends the wait for the video in hand at once (Cancel).
+    @ObservationIgnored var receivingAbort: (() -> Void)?
     /// Bumped after anything changes the library, so screens reload.
     var revision = 0
     /// Library filter requested from elsewhere (e.g. a project's "Show clips").

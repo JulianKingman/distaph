@@ -52,6 +52,45 @@ struct Receiving: Equatable {
     var name: String?
     var step = Step.exporting
     var fraction: Double?    // nil while the app gives no measure
+    var stalled = false      // nothing from the app for a while
+}
+
+/// Ends one wait for an app exactly once: when the app hands the file over,
+/// or when Cancel is pressed, whichever comes first. Without this, Cancel
+/// couldn't end a wait for an app that never answers.
+final class OneAnswer<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<T, Error>?
+    private var early: Result<T, Error>?  // finished before the wait began
+    private var done = false
+
+    func wait(_ start: (OneAnswer<T>) -> Void) async throws -> T {
+        try await withCheckedThrowingContinuation { c in
+            lock.lock()
+            if let r = early {
+                lock.unlock()
+                c.resume(with: r)
+                return
+            }
+            cont = c
+            lock.unlock()
+            start(self)
+        }
+    }
+
+    /// false: the wait had already ended (cancelled), so nobody takes this.
+    @discardableResult
+    func finish(_ r: Result<T, Error>) -> Bool {
+        lock.lock()
+        guard !done else { lock.unlock(); return false }
+        done = true
+        let c = cont
+        cont = nil
+        if c == nil { early = r }
+        lock.unlock()
+        c?.resume(with: r)
+        return true
+    }
 }
 
 extension AppModel {
@@ -84,11 +123,20 @@ extension AppModel {
             receiving = Receiving(app: fromPhotos ? "Photos" : "the app", total: promised.count)
             receivingCancelled = false
             defer { receiving = nil; receivingProgress = nil }
-            // Progress objects don't notify SwiftUI; read them a few times a second.
+            // Progress objects don't notify SwiftUI; read them a few times a
+            // second. When the app reports nothing new for a while, the card
+            // says so (it may be fetching from iCloud, or not answering).
             let ticker = Task { [weak self] in
+                var last: (Int?, Double?) = (nil, nil)
+                var since = Date()
                 while !Task.isCancelled {
-                    if let self, let p = self.receivingProgress, self.receiving?.step == .exporting {
-                        self.receiving?.fraction = p.isIndeterminate ? nil : p.fractionCompleted
+                    if let self, let r = self.receiving {
+                        let f = self.receivingProgress.map { $0.isIndeterminate ? nil : $0.fractionCompleted } ?? nil
+                        if r.step == .exporting { self.receiving?.fraction = f }
+                        let now: (Int?, Double?) = (r.index, r.step == .exporting ? f : -1)
+                        if now != last { last = now; since = Date() }
+                        let stalled = r.step == .exporting && Date().timeIntervalSince(since) > 60
+                        if stalled != r.stalled { self.receiving?.stalled = stalled }
                     }
                     try? await Task.sleep(for: .milliseconds(250))
                 }
@@ -103,8 +151,11 @@ extension AppModel {
                 receiving?.step = .exporting
                 receiving?.fraction = nil
                 do {
+                    let answer = OneAnswer<ReceivedFile>()
+                    receivingAbort = { answer.finish(.failure(CancellationError())) }
+                    defer { receivingAbort = nil }
                     let file = try await Self.receive(
-                        p, type: type, into: URL(fileURLWithPath: dir.path),
+                        p, type: type, into: URL(fileURLWithPath: dir.path), answer: answer,
                         started: { prog in Task { @MainActor in self.receivingProgress = prog } },
                         saving: { Task { @MainActor in
                             self.receiving?.step = .saving
@@ -198,6 +249,7 @@ extension AppModel {
     func cancelReceiving() {
         receivingCancelled = true
         receivingProgress?.cancel()
+        receivingAbort?()  // stop waiting even if the app never answers
     }
 
     func discardReceived(_ files: [ReceivedFile]) async {
@@ -222,12 +274,13 @@ extension AppModel {
     /// `started` gets the export's progress; `saving` is called once the app
     /// has handed the file over and the copy begins.
     nonisolated static func receive(_ p: NSItemProvider, type: String, into dir: URL,
+                                    answer: OneAnswer<ReceivedFile>,
                                     started: @escaping @Sendable (Progress) -> Void,
                                     saving: @escaping @Sendable () -> Void) async throws -> ReceivedFile {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ReceivedFile, Error>) in
+        try await answer.wait { answer in
             let prog = p.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 guard let url else {
-                    cont.resume(throwing: error ?? CocoaError(.fileReadUnknown))
+                    answer.finish(.failure(error ?? CocoaError(.fileReadUnknown)))
                     return
                 }
                 saving()
@@ -241,9 +294,11 @@ extension AppModel {
                     }
                     try FileManager.default.copyItem(at: url, to: dest)
                     let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    cont.resume(returning: ReceivedFile(path: dest.path, bytes: size))
+                    if !answer.finish(.success(ReceivedFile(path: dest.path, bytes: size))) {
+                        try? FileManager.default.removeItem(at: dest)  // arrived after Cancel
+                    }
                 } catch {
-                    cont.resume(throwing: error)
+                    answer.finish(.failure(error))
                 }
             }
             started(prog)
@@ -276,6 +331,10 @@ struct ReceivingCard: View {
                 ProgressView(value: f)
             } else {
                 ProgressView().progressViewStyle(.linear)
+            }
+            if r.stalled {
+                Text("\(r.app) hasn't sent anything for over a minute. A video stored only in iCloud has to download first; if \(r.app) shows nothing happening, cancel and drag it again.")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Text("Long videos can take a minute or more.").font(.caption).foregroundStyle(.secondary)
