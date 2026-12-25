@@ -76,6 +76,8 @@ struct ProjectField: View {
     var onCommit: (() -> Void)?
     /// True while Return would call onCommit, so the button can show it.
     var commitReady: Binding<Bool> = .constant(false)
+    /// Set to true to put the cursor in the field; goes back to false once it has.
+    var takeFocus: Binding<Bool> = .constant(false)
     @State private var text = ""
     @State private var editing = false
     @State private var focusRequest = 0
@@ -143,6 +145,11 @@ struct ProjectField: View {
             highlighted = query.isEmpty ? nil : 0
         }
         .onChange(of: editing) { if editing { listHidden = false } }
+        .onChange(of: takeFocus.wrappedValue, initial: true) {
+            guard takeFocus.wrappedValue else { return }
+            focus()
+            takeFocus.wrappedValue = false
+        }
         .onChange(of: wouldCommit, initial: true) { commitReady.wrappedValue = wouldCommit }
     }
 
@@ -289,6 +296,9 @@ private struct KeyField: NSViewRepresentable {
             context.coordinator.focusRequest = focusRequest
             DispatchQueue.main.async {
                 if f.currentEditor() == nil { f.window?.makeFirstResponder(f) }
+                // AppKit only reports editing from the first keystroke; show
+                // the field as active as soon as it has the cursor.
+                if f.currentEditor() != nil { context.coordinator.parent.editing = true }
             }
         }
     }

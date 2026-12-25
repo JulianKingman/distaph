@@ -10,6 +10,11 @@ struct InboxView: View {
     @State private var data: InboxData?
     @State private var loading = false
     @State private var preview: PreviewClip?
+    /// A shoot being filed, and the ones after it: once it has left the
+    /// list, the cursor goes to the next one's project field.
+    @State private var leaving: (shoot: String, next: [String])?
+    /// The shoot whose project field should take the cursor.
+    @State private var focusShoot: String?
 
     var body: some View {
         Group {
@@ -19,26 +24,34 @@ struct InboxView: View {
                                            systemImage: "tray",
                                            description: Text("New footage shows up here once Distaph has found it. Drop a folder on the window, or add a source in Settings."))
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            if !data.dupes.isEmpty {
-                                Header(title: "Possible duplicates", detail: "Same length, frames that look alike. Watch both, then decide.")
-                                ForEach(data.dupes) { DupeCard(item: $0) }
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 18) {
+                                if !data.dupes.isEmpty {
+                                    Header(title: "Possible duplicates", detail: "Same length, frames that look alike. Watch both, then decide.")
+                                    ForEach(data.dupes) { DupeCard(item: $0) }
+                                }
+                                if !data.copies.isEmpty {
+                                    Header(title: "Identical copies", detail: "The same file in more than one place.")
+                                    ForEach(data.copies) { CopiesCard(item: $0) }
+                                }
+                                if !data.shoots.isEmpty {
+                                    Header(title: "New footage", detail: "Grouped by folder and day. File each shoot into one or more projects.")
+                                    ForEach(data.shoots) { s in
+                                        ShootCard(shoot: s, preview: $preview, takeFocus: focusBinding(s.id),
+                                                  willLeave: { willLeave(s.id) }, stayed: { leaving = nil })
+                                    }
+                                }
+                                if !data.undated.isEmpty {
+                                    Header(title: "No date", detail: "Distaph couldn't tell when these were filmed.")
+                                    ForEach(data.undated) { UndatedCard(item: $0, preview: $preview) }
+                                }
                             }
-                            if !data.copies.isEmpty {
-                                Header(title: "Identical copies", detail: "The same file in more than one place.")
-                                ForEach(data.copies) { CopiesCard(item: $0) }
-                            }
-                            if !data.shoots.isEmpty {
-                                Header(title: "New footage", detail: "Grouped by folder and day. File each shoot into one or more projects.")
-                                ForEach(data.shoots) { ShootCard(shoot: $0, preview: $preview) }
-                            }
-                            if !data.undated.isEmpty {
-                                Header(title: "No date", detail: "Distaph couldn't tell when these were filmed.")
-                                ForEach(data.undated) { UndatedCard(item: $0, preview: $preview) }
-                            }
+                            .padding(20)
                         }
-                        .padding(20)
+                        .onChange(of: focusShoot) {
+                            if let id = focusShoot { proxy.scrollTo(id, anchor: .top) }
+                        }
                     }
                 }
             } else {
@@ -53,6 +66,24 @@ struct InboxView: View {
     private func load() async {
         do { data = try await model.engine.call("inbox.items", as: InboxData.self) }
         catch { model.alert = error.localizedDescription }
+        advance()
+    }
+
+    private func willLeave(_ id: String) {
+        guard let shoots = data?.shoots, let i = shoots.firstIndex(where: { $0.id == id }) else { return }
+        leaving = (id, shoots[(i + 1)...].map(\.id))
+    }
+
+    /// Move on once the filed shoot is gone from the list (a refresh for
+    /// something else can come first).
+    private func advance() {
+        guard let l = leaving, let shoots = data?.shoots, !shoots.contains(where: { $0.id == l.shoot }) else { return }
+        leaving = nil
+        focusShoot = l.next.first { id in shoots.contains { $0.id == id } }
+    }
+
+    private func focusBinding(_ id: String) -> Binding<Bool> {
+        Binding { focusShoot == id } set: { if !$0, focusShoot == id { focusShoot = nil } }
     }
 }
 
@@ -109,6 +140,11 @@ struct ShootCard: View {
     @Environment(AppModel.self) private var model
     let shoot: Shoot
     @Binding var preview: PreviewClip?
+    /// Set to put the cursor in this card's project field.
+    @Binding var takeFocus: Bool
+    /// Called before this shoot is filed (or marked No Project), and if that fails.
+    let willLeave: () -> Void
+    let stayed: () -> Void
     @State private var picks: [ProjectPick] = []
     @State private var seeded = false
     @State private var returnFiles = false
@@ -166,7 +202,7 @@ struct ShootCard: View {
                 Text("Projects").foregroundStyle(.secondary).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 6) {
                     ProjectField(picks: $picks, onCommit: { if !picks.isEmpty, !working { Task { await file() } } },
-                                 commitReady: $returnFiles)
+                                 commitReady: $returnFiles, takeFocus: $takeFocus)
                     let chosen = Set(picks.map(\.id))
                     let rest = suggestions.filter { !chosen.contains($0.id) }
                     if !rest.isEmpty {
@@ -249,14 +285,16 @@ struct ShootCard: View {
     private func assign(_ projects: [String], _ new: [[String: Any]]) async {
         working = true
         defer { working = false }
-        await model.perform("inbox.assign", ["clip_ids": shoot.clips.map(\.id), "projects": projects,
-                                             "new_projects": new], as: AssignResult.self)
+        willLeave()
+        if await model.perform("inbox.assign", ["clip_ids": shoot.clips.map(\.id), "projects": projects,
+                                                "new_projects": new], as: AssignResult.self) == nil { stayed() }
     }
 
     private func noProject() async {
         working = true
         defer { working = false }
-        await model.perform("inbox.no_project", ["clip_ids": shoot.clips.map(\.id)], as: Nothing.self)
+        willLeave()
+        if await model.perform("inbox.no_project", ["clip_ids": shoot.clips.map(\.id)], as: Nothing.self) == nil { stayed() }
     }
 }
 

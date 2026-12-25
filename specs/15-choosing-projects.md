@@ -84,6 +84,9 @@ destructive one off to the left:
   no row in the list is highlighted (⌘Return always does); while that's
   the case the button shows a ↩ mark, so it's clear what Return will do.
 - **No Project** beside it, unchanged.
+- After **File** or **No Project**, the cursor moves to the project field of
+  the next shoot down, scrolled into view, so a run of footage can be filed
+  from the keyboard. After the last one it stays put.
 - **Trash** at the far left, unchanged.
 - **Choose Projects…** and its sheet go away.
 
