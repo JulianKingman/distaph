@@ -155,14 +155,15 @@ def build(config_path: str | None = None, session_file: Path | None = None) -> M
                    after: str | None = None, before: str | None = None,
                    in_no_project: bool = False, undated: bool = False,
                    clip_ids: list[str] | None = None,
-                   sort: Literal["date", "date_desc", "name", "added"] = "date",
+                   sort: Literal["date", "date_desc", "name", "name_desc",
+                                 "added", "added_asc"] = "date",
                    offset: int = 0, limit: int = 50) -> dict[str, Any]:
         """List clips with when they were filmed and when they were added to
         the library, their length, projects and a short summary.
         Filter by project slug (includes sub-projects), after/before (ISO
         dates, by when filmed), clips in no project, undated clips, or IDs.
-        sort "added" puts the most recently added first; clips added in the
-        same scan share an "added" time.
+        sort "added" puts the most recently added first, "added_asc" last;
+        clips added in the same scan share an "added" time.
         Page with offset/limit (limit at most 200)."""
         r = ask(ctx, "library.clips", {
             "project": project, "after": after, "before": before,

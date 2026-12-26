@@ -12,6 +12,8 @@ struct LibraryView: View {
     @State private var undated = false
     @State private var source: String?
     @State private var sort = "date"
+    /// The sorts that run newest first (or Z to A); each remembers its own.
+    @State private var descending: Set<String> = ["added"]
     @State private var query = ""
     @State private var searchResults: SearchResults?
     @State private var searchProblem: String?
@@ -22,7 +24,7 @@ struct LibraryView: View {
     /// The clip and time under the mouse: a click opens the clip there.
     @State private var hovered: (id: String, t: Double)?
 
-    private var filterKey: String { "\(model.revision)|\(project ?? "")|\(untagged)|\(undated)|\(source ?? "")|\(sort)|\(showing?.joined(separator: ",") ?? "")" }
+    private var filterKey: String { "\(model.revision)|\(project ?? "")|\(untagged)|\(undated)|\(source ?? "")|\(sortKey)|\(showing?.joined(separator: ",") ?? "")" }
 
     var body: some View {
         HSplitView {
@@ -32,6 +34,8 @@ struct LibraryView: View {
                 if !query.isEmpty, searchResults != nil || searchProblem != nil {
                     searchList
                 } else {
+                    sortHeader
+                    Divider()
                     grid
                         .focusable()
                         .focusEffectDisabled()
@@ -91,15 +95,58 @@ struct LibraryView: View {
             Toggle("In no project", isOn: $untagged)
             Toggle("No date", isOn: $undated)
             Spacer()
-            Picker("Sort", selection: $sort) {
-                Text("Date filmed").tag("date")
-                Text("Recently added").tag("added")
-                Text("Name").tag("name")
-            }.fixedSize()
             if let page { Text("\(page.total) clips").foregroundStyle(.secondary).monospacedDigit() }
         }
         .labelsHidden()
         .padding(10)
+    }
+
+    /// What the engine calls this sort and direction (SORTS in library.py).
+    private var sortKey: String {
+        let down = descending.contains(sort)
+        if sort == "added" { return down ? "added" : "added_asc" }
+        return down ? sort + "_desc" : sort
+    }
+
+    /// Column headings as in Finder: click one to sort by it, click it again to
+    /// reverse the order. The arrow points up for oldest first or A to Z.
+    private var sortHeader: some View {
+        HStack(spacing: 0) {
+            sortColumn("Name", "name")
+            Divider()
+            sortColumn("Date filmed", "date")
+            Divider()
+            sortColumn("Date added", "added")
+        }
+        .frame(height: 24)
+    }
+
+    private func sortColumn(_ title: String, _ column: String) -> some View {
+        let active = sort == column
+        let down = descending.contains(column)
+        let order = column == "name" ? (down ? "Z to A" : "A to Z") : (down ? "Newest first" : "Oldest first")
+        return Button {
+            if !active { sort = column }
+            else if down { descending.remove(column) }
+            else { descending.insert(column) }
+        } label: {
+            HStack {
+                Text(title).fontWeight(active ? .semibold : .regular)
+                Spacer()
+                if active { Image(systemName: down ? "chevron.down" : "chevron.up").imageScale(.small) }
+            }
+            .font(.subheadline)
+            .foregroundStyle(active ? .primary : .secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(active ? "\(order). Click to reverse." : "Sort by \(title.lowercased())")
+        .accessibilityLabel("Sort by \(title.lowercased())")
+        .accessibilityValue(active ? order : "")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var grid: some View {
@@ -120,7 +167,7 @@ struct LibraryView: View {
                                 .overlay {
                                     if selected == c.id { RoundedRectangle(cornerRadius: 6).strokeBorder(.tint, lineWidth: 3) }
                                 }
-                            Text(c.about ?? c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1)
+                            Text((sort == "name" ? nil : c.about) ?? c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1)
                             Text(sort == "added" ? "Added \(Fmt.day(c.ingestedAt))" : Fmt.day(c.captureDate)).font(.caption2).foregroundStyle(.secondary)
                         }
                         .frame(width: 170)
@@ -166,7 +213,7 @@ struct LibraryView: View {
     }
 
     private var args: [String: Any] {
-        var a: [String: Any] = ["sort": sort, "untagged": untagged, "undated": undated, "limit": 300]
+        var a: [String: Any] = ["sort": sortKey, "untagged": untagged, "undated": undated, "limit": 300]
         if let project { a["project"] = project }
         if let source { a["source"] = source }
         if let showing { a["ids"] = showing }

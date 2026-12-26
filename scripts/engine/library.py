@@ -12,6 +12,27 @@ def thumb_url(cfg, clip_id: str) -> str | None:
     return str(p) if p.exists() else None
 
 
+# The day shown under a clip (media.local_day, and Fmt.day in the app), then the
+# moment itself. Dates are stored with different time zones, or as just a day,
+# so comparing them as text puts clips in the wrong order.
+_DAY = ("CASE WHEN c.capture_date LIKE '%+00:00' OR c.capture_date LIKE '%Z' "
+        "THEN date(c.capture_date, 'localtime') ELSE substr(c.capture_date, 1, 10) END")
+_MOMENT = ("CASE WHEN c.capture_date GLOB '*T*[+-][0-9][0-9]:[0-9][0-9]' "
+           "OR c.capture_date LIKE '%Z' THEN julianday(c.capture_date) "
+           "ELSE julianday(c.capture_date, 'utc') END")
+
+# Clips without a date come last either way. The ID settles ties, so pages
+# never repeat or skip a clip.
+SORTS = {
+    "date": f"c.capture_date IS NULL, {_DAY}, {_MOMENT}, c.source_name, c.id",
+    "date_desc": f"c.capture_date IS NULL, {_DAY} DESC, {_MOMENT} DESC, c.source_name, c.id",
+    "name": "c.source_name, c.id",
+    "name_desc": "c.source_name DESC, c.id",
+    "added": "c.ingested_at DESC, c.source_name, c.id",  # newest first
+    "added_asc": "c.ingested_at, c.source_name, c.id",
+}
+
+
 def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
           before: str | None = None, untagged: bool = False, undated: bool = False,
           source: str | None = None, ids: list[str] | None = None,
@@ -36,10 +57,7 @@ def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
         params.append(source.rstrip("/") + "/%")
     if ids:
         where.append(f"c.id IN ({','.join('?' * len(ids))})"); params += ids
-    order = {"date": "c.capture_date IS NULL, c.capture_date, c.source_name",
-             "date_desc": "c.capture_date IS NULL, c.capture_date DESC",
-             "name": "c.source_name",
-             "added": "c.ingested_at DESC, c.source_name"}.get(sort, "c.capture_date")
+    order = SORTS[sort]
     sql_where = " AND ".join(where)
     total = conn.execute(f"SELECT count(*) FROM clip c WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
