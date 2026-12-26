@@ -39,7 +39,7 @@ def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
     order = {"date": "c.capture_date IS NULL, c.capture_date, c.source_name",
              "date_desc": "c.capture_date IS NULL, c.capture_date DESC",
              "name": "c.source_name",
-             "added": "c.ingested_at DESC"}.get(sort, "c.capture_date")
+             "added": "c.ingested_at DESC, c.source_name"}.get(sort, "c.capture_date")
     sql_where = " AND ".join(where)
     total = conn.execute(f"SELECT count(*) FROM clip c WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
@@ -55,7 +55,8 @@ def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
     out = []
     for r in rows:
         out.append({"id": r["id"], "name": r["source_name"], "path": r["path"],
-                    "capture_date": r["capture_date"], "duration_s": r["duration_s"],
+                    "capture_date": r["capture_date"], "ingested_at": r["ingested_at"],
+                    "duration_s": r["duration_s"],
                     "width": r["width"], "height": r["height"],
                     "thumb": thumb_url(cfg, r["id"]),
                     "available": os.path.exists(r["path"]),

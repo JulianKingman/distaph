@@ -121,7 +121,7 @@ struct LibraryView: View {
                                     if selected == c.id { RoundedRectangle(cornerRadius: 6).strokeBorder(.tint, lineWidth: 3) }
                                 }
                             Text(c.about ?? c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1)
-                            Text(Fmt.day(c.captureDate)).font(.caption2).foregroundStyle(.secondary)
+                            Text(sort == "added" ? "Added \(Fmt.day(c.ingestedAt))" : Fmt.day(c.captureDate)).font(.caption2).foregroundStyle(.secondary)
                         }
                         .frame(width: 170)
                     }
@@ -338,6 +338,8 @@ struct ClipDetailView: View {
             Text([Fmt.day(c.captureDate), Fmt.duration(c.durationS),
                   c.width.map { "\($0)×\(c.height ?? 0)" }, c.codec, Fmt.bytes(c.sizeBytes)]
                 .compactMap { $0 }.joined(separator: " · "))
+                .font(.callout).foregroundStyle(.secondary)
+            Text("Added to your library \(Fmt.day(c.ingestedAt))")
                 .font(.callout).foregroundStyle(.secondary)
             if let a = c.clipAbout { Text(a).font(.title3.bold()) }
             ClipSummaryText(said: c.clipSummary, shows: c.clipShows ?? (c.clipAbout == nil ? c.visualSummary : nil))

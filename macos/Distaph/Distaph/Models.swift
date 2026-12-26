@@ -112,6 +112,7 @@ struct ClipSummary: Decodable, Identifiable, Hashable {
     let name: String?
     let path: String
     let captureDate: String?
+    let ingestedAt: String   // when it was added to the library
     let durationS: Double?
     let width: Int?
     let height: Int?
@@ -127,6 +128,7 @@ struct ClipDetail: Decodable {
     let sourceName: String?
     let path: String
     let captureDate: String?
+    let ingestedAt: String   // when it was added to the library
     let captureDateSource: String?
     let durationS: Double?
     let fps: Double?

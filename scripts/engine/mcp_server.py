@@ -157,9 +157,12 @@ def build(config_path: str | None = None, session_file: Path | None = None) -> M
                    clip_ids: list[str] | None = None,
                    sort: Literal["date", "date_desc", "name", "added"] = "date",
                    offset: int = 0, limit: int = 50) -> dict[str, Any]:
-        """List clips with their date, length, projects and a short summary.
+        """List clips with when they were filmed and when they were added to
+        the library, their length, projects and a short summary.
         Filter by project slug (includes sub-projects), after/before (ISO
         dates, by when filmed), clips in no project, undated clips, or IDs.
+        sort "added" puts the most recently added first; clips added in the
+        same scan share an "added" time.
         Page with offset/limit (limit at most 200)."""
         r = ask(ctx, "library.clips", {
             "project": project, "after": after, "before": before,
@@ -167,6 +170,7 @@ def build(config_path: str | None = None, session_file: Path | None = None) -> M
             "sort": sort, "offset": max(0, offset), "limit": max(1, min(limit, 200))})
         return {"total": r["total"], "offset": r["offset"], "clips": [
             {"id": c["id"], "file": c["name"], "filmed": c["capture_date"],
+             "added": c["ingested_at"],
              "duration_s": c["duration_s"], "projects": c["projects"],
              "about": c["about"], "shows": c["visual_summary"],
              "connected": c["available"]}
@@ -184,7 +188,8 @@ def build(config_path: str | None = None, session_file: Path | None = None) -> M
         c = ask(ctx, "library.clip", {"id": clip_id})
         return {
             "id": clip_id, "file": c["source_name"], "filmed": c["capture_date"],
-            "date_from": c["capture_date_source"], "duration_s": c["duration_s"],
+            "date_from": c["capture_date_source"], "added": c["ingested_at"],
+            "duration_s": c["duration_s"],
             "size": f"{c['width']}x{c['height']}" if c["width"] else None,
             "fps": c["fps"], "codec": c["codec"],
             "about": c["clip_about"], "said": c["clip_summary"], "shows": c["clip_shows"],

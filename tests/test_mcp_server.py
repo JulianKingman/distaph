@@ -9,6 +9,7 @@ Run:  uv run --python 3.13 --with pytest --with "mcp>=2.4,<3" pytest tests/
 import base64
 import json
 import sys
+from datetime import datetime
 
 import pytest
 
@@ -105,9 +106,12 @@ async def test_reading_the_library(lib):
 
         clips = (await call(client, "list_clips")).structured_content
         assert clips["total"] == 1 and clips["clips"][0]["id"] == lib.clip_id
+        added = clips["clips"][0]["added"]
+        assert datetime.fromisoformat(added).tzinfo is not None
 
         clip = (await call(client, "get_clip", {"clip_id": lib.clip_id})).structured_content
         assert clip["not_processed_yet"] == [] and clip["lines"] == 2
+        assert clip["added"] == added
         assert clip["suggested_projects"][0]["title"] == "Stub Project"
 
         tr = (await call(client, "get_transcript",
