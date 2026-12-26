@@ -69,7 +69,7 @@ where a clip belongs, so empty ones mean worse suggestions.
 What there is to go on:
 
 - **Your old project notes** had a line or two each ("Cardboard prototype
-  exists.", "Dad's art projects.") that the import dropped; only the
+  exists.", "Art projects.") that the import dropped; only the
   "also called" names came across. I'll bring those in. No guessing.
 - **Your footage** mentions some projects by name: Looking Glass (16 clips),
   Charango (10), Pirate Ship (2), Nightmare Fuel (2). Most projects aren't

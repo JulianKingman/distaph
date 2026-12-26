@@ -152,7 +152,7 @@ The review screen, done properly. Each item is a card:
 ### 5. Videos (making things)
 
 - **Projects** are what footage is from or about. They nest like folders
-  (Kingman Studios → Mask Projector). A clip belongs to one or more.
+  (Example Studio → Stage Lights). A clip belongs to one or more.
 - **Video:** one specific edit, such as "Charango overview, Part 1". You write
   a prompt; Claude (or the local model) finds the moments that fit and returns
   their IDs. The video appears as **cards**, one per moment, each showing its

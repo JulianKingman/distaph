@@ -1,5 +1,5 @@
 """Projects: what footage is from or about. They nest like folders; the slug
-is the path ("kingman-studios/mask-projections") and is how clips refer to
+is the path ("example-studio/stage-lighting") and is how clips refer to
 a project. Renaming changes the title only; moving changes the slug, and
 clip memberships follow (ON UPDATE CASCADE)."""
 

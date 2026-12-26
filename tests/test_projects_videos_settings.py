@@ -25,17 +25,17 @@ def test_projects_nest_and_move_with_their_clips(lib):
     make_clip(env.footage / "a.mov", duration=3, freq=440)
     run_script("scan", env)
     cid = rows(env, "SELECT id FROM clip")[0]["id"]
-    projects.create(conn, "Kingman Studios")
-    projects.create(conn, "Mask Projector", parent="kingman-studios")
+    projects.create(conn, "Example Studio")
+    projects.create(conn, "Stage Lights", parent="example-studio")
     projects.create(conn, "Art")
-    inbox.assign(conn, [cid], ["kingman-studios/mask-projector"])
-    assert projects.move(conn, "kingman-studios", "art") == "art/kingman-studios"
+    inbox.assign(conn, [cid], ["example-studio/stage-lights"])
+    assert projects.move(conn, "example-studio", "art") == "art/example-studio"
     assert rows(env, "SELECT project FROM clip_project") == [
-        {"project": "art/kingman-studios/mask-projector"}]
+        {"project": "art/example-studio/stage-lights"}]
     with pytest.raises(projects.ProjectError):
-        projects.move(conn, "art", "art/kingman-studios")
+        projects.move(conn, "art", "art/example-studio")
     with pytest.raises(projects.ProjectError, match="still has clips"):
-        projects.delete(conn, "art/kingman-studios/mask-projector")
+        projects.delete(conn, "art/example-studio/stage-lights")
     listed = {p["slug"]: p for p in projects.list_all(conn)}
     assert listed["art"]["clips_including_children"] == 1
 
@@ -43,23 +43,23 @@ def test_projects_nest_and_move_with_their_clips(lib):
 def test_import_vault_projects(lib, tmp_path):
     env, cfg, conn = lib
     vp = tmp_path / "vault" / "projects"
-    (vp / "kingman-studios").mkdir(parents=True)
-    (vp / "kingman-studios.md").write_text("---\ntype: project\nslug: kingman-studios\n---\n"
-                                           "# Kingman Studios\nDad's art projects.\n")
-    (vp / "kingman-studios" / "mask.md").write_text(
-        '---\nslug: kingman-studios/mask-projections\nparent: kingman-studios\n'
-        'aliases: ["mask projector"]\n---\n# Mask Projections\n')
+    (vp / "example-studio").mkdir(parents=True)
+    (vp / "example-studio.md").write_text("---\ntype: project\nslug: example-studio\n---\n"
+                                           "# Example Studio\nArt projects.\n")
+    (vp / "example-studio" / "lights.md").write_text(
+        '---\nslug: example-studio/stage-lighting\nparent: example-studio\n'
+        'aliases: ["stage lights"]\n---\n# Stage Lighting\n')
     added = projects.import_vault(conn, tmp_path / "vault")
-    assert added == ["kingman-studios", "kingman-studios/mask-projections"]
+    assert added == ["example-studio", "example-studio/stage-lighting"]
     p = {r["slug"]: r for r in projects.list_all(conn)}
-    assert p["kingman-studios/mask-projections"]["title"] == "Mask Projections"
-    assert "mask projector" in p["kingman-studios/mask-projections"]["notes"]
-    assert p["kingman-studios"]["notes"] == "Dad's art projects."
+    assert p["example-studio/stage-lighting"]["title"] == "Stage Lighting"
+    assert "stage lights" in p["example-studio/stage-lighting"]["notes"]
+    assert p["example-studio"]["notes"] == "Art projects."
     assert projects.import_vault(conn, tmp_path / "vault") == []
     # a description written in the app isn't replaced by a later import
-    projects.set_notes(conn, "kingman-studios", "My own words")
+    projects.set_notes(conn, "example-studio", "My own words")
     projects.import_vault(conn, tmp_path / "vault")
-    assert {r["slug"]: r for r in projects.list_all(conn)}["kingman-studios"]["notes"] == "My own words"
+    assert {r["slug"]: r for r in projects.list_all(conn)}["example-studio"]["notes"] == "My own words"
 
 
 def test_videos_only_hold_real_moments_and_export_a_timeline(lib):

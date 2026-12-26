@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS embedding (
 );
 
 CREATE TABLE IF NOT EXISTS project (
-    slug          TEXT PRIMARY KEY,   -- path-like: kingman-studios/mask-projections
+    slug          TEXT PRIMARY KEY,   -- path-like: example-studio/stage-lighting
     title         TEXT NOT NULL,
     notes         TEXT,               -- what belongs here; also read by the tagger
     created_at    TEXT NOT NULL
