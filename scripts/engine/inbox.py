@@ -2,7 +2,8 @@
 the commands that apply your answers.
 
 Items:
-  shoot   — new clips grouped by folder and day, with suggested projects
+  shoot   — new clips recorded at the same time, with suggested projects
+            (specs/21-tick-and-tag.md)
   undated — clips with no capture date, with suggested dates
   dupe    — two clips that look like the same footage
   copies  — one clip found at several paths (identical files)
@@ -28,12 +29,38 @@ class InboxError(ValueError):
 
 # ------------------------------------------------------------------ shoots
 
-def shoot_key(clip: dict) -> str:
-    """Clips from the same folder captured on the same day form a shoot.
-    Undated clips group by folder alone."""
-    folder = str(Path(clip["path"]).parent)
-    day = local_day(clip["capture_date"]) or "undated"
-    return f"{folder}|{day}"
+def _start(clip: dict) -> float | None:
+    """When recording started, or None if only the day (or nothing) is known."""
+    d = clip["capture_date"]
+    if not d or len(d) <= 10:
+        return None
+    try:
+        return datetime.fromisoformat(d.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def takes(clips: list[dict]) -> list[dict]:
+    """[{"key", "folder", "day", "members"}]: clips from one folder and day
+    whose recordings overlap, such as a screen recording and the camera filming
+    the person at the screen. Any other clip is a take of its own."""
+    days: dict[tuple, list[dict]] = defaultdict(list)
+    for c in clips:
+        days[str(Path(c["path"]).parent), local_day(c["capture_date"])].append(c)
+    out = []
+    for (folder, day), members in days.items():
+        end = None  # when the take being put together stops
+        for c in sorted(members, key=lambda c: (_start(c) is None, _start(c) or 0)):
+            start = _start(c)
+            stop = None if start is None else start + (c["duration_s"] or 0)
+            if start is not None and end is not None and start < end:
+                out[-1]["members"].append(c)
+                end = max(end, stop)
+            else:
+                out.append({"key": f"{folder}|{day}|{c['id']}", "folder": folder,
+                            "day": day, "members": [c]})
+                end = stop
+    return out
 
 
 def clip_card(conn, cfg, c: dict) -> dict:
@@ -51,20 +78,17 @@ def shoots(conn, cfg) -> list[dict]:
         "SELECT * FROM clip WHERE removed_at IS NULL AND reviewed_at IS NULL "
         "AND id NOT IN (SELECT clip_id FROM clip_project) "
         "ORDER BY capture_date, source_name")]
-    groups: dict[str, list[dict]] = defaultdict(list)
-    for c in clips:
-        groups[shoot_key(c)].append(c)
     proposals = defaultdict(list)
-    for r in conn.execute("SELECT * FROM proposal"):
+    for r in conn.execute("SELECT * FROM proposal ORDER BY rowid"):
         proposals[r["clip_id"]].append(dict(r))
     titles = {r["slug"]: r["title"] for r in conn.execute("SELECT slug, title FROM project")}
-    from engine import suggestions  # it uses shoot_key from here
+    from engine import suggestions  # it uses takes from here
     filed = suggestions.filed_days(conn)
     terms = suggestions.name_terms(conn)
 
     out = []
-    for key, members in groups.items():
-        folder, day = key.split("|")
+    for take in takes(clips):
+        folder, day, members = take["folder"], take["day"], take["members"]
         votes, reasons, info = Counter(), {}, {}
         for c in members:
             for p in proposals.get(c["id"], []):
@@ -84,7 +108,7 @@ def shoots(conn, cfg) -> list[dict]:
                                   "title": titles.get(m["project"], m["project"]),
                                   "is_new": False, "reason": f"Mentioned by name: “{m['term']}”",
                                   "clips": len(members), "nearby": False})
-        for n in suggestions.nearby(filed, None if day == "undated" else day,
+        for n in suggestions.nearby(filed, day,
                                     exclude={s["project"] for s in suggested}):  # noqa
             suggested.append({"project": n["project"], "title": titles.get(n["project"], n["project"]),
                               "is_new": False, "reason": suggestions.nearby_reason(n),
@@ -93,12 +117,13 @@ def shoots(conn, cfg) -> list[dict]:
         rel = folder
         if src and folder.startswith(src["path"]):
             rel = folder[len(src["path"]):].lstrip("/") or Path(src["path"]).name
-        out.append({"kind": "shoot", "key": key, "folder": folder,
+        out.append({"kind": "shoot", "key": take["key"], "folder": folder,
                     "folder_label": rel, "source": src["name"] if src else None,
-                    "day": None if day == "undated" else day,
+                    "day": day,
                     "clips": [clip_card(conn, cfg, c) for c in members],
                     "suggested": suggested,
                     "waiting_for_suggestion": not votes})
+    # Stable: takes from one folder and day stay in the order they were filmed.
     out.sort(key=lambda s: (s["day"] or "9999", s["folder"]))
     return out
 

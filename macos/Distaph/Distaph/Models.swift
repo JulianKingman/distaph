@@ -215,6 +215,8 @@ struct Shoot: Decodable, Identifiable {
     let suggested: [Suggestion]
     let waitingForSuggestion: Bool
     var id: String { key }
+    var clipIDs: [String] { clips.map(\.id) }
+    func sameDay(as o: Shoot) -> Bool { day == o.day && folder == o.folder }
 }
 
 struct Suggestion: Decodable, Hashable {
@@ -651,6 +653,19 @@ enum Fmt {
         f.locale = Locale(identifier: "en_US_POSIX")
         guard let d = f.date(from: ymd) else { return ymd }
         return d.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    /// The time of day it was filmed (see `day`), or nil when only the day is known.
+    static func time(_ iso: String?) -> String? {
+        guard let iso, iso.count > 10 else { return nil }
+        if iso.hasSuffix("+00:00") || iso.hasSuffix("Z"),
+           let instant = ISO8601DateFormatter().date(from: iso.replacingOccurrences(of: "+00:00", with: "Z")) {
+            return instant.formatted(date: .omitted, time: .shortened)
+        }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f.date(from: String(iso.dropFirst(11).prefix(5)))?.formatted(date: .omitted, time: .shortened)
     }
 
     static func eta(_ s: Int?) -> String {

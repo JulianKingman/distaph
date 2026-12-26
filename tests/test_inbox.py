@@ -28,19 +28,48 @@ def reencode(src, dst, size="160x120"):
                    check=True, capture_output=True)
 
 
-def test_shoots_group_by_folder_and_day(lib):
+def clip(cid, date, duration=60.0, folder="/f"):
+    return {"id": cid, "path": f"{folder}/{cid}.mov", "capture_date": date,
+            "duration_s": duration}
+
+
+def groups(clips):
+    """Clip ids per group."""
+    return [[c["id"] for c in t["members"]] for t in inbox.takes(clips)]
+
+
+def test_recordings_that_overlap_are_one_take():
+    camera = clip("camera", "2019-05-03T10:00:00Z", 60)
+    screen = clip("screen", "2019-05-03T10:00:59Z", 60)      # starts before the camera stops
+    after = clip("after", "2019-05-03T10:01:59Z", 60)        # starts as the screen stops
+    other = clip("other", "2019-05-03T10:00:10Z", 60, "/g")  # another folder
+    assert groups([camera, screen, after, other]) == [["camera", "screen"], ["after"], ["other"]]
+
+
+def test_a_long_recording_holds_every_short_one_inside_it():
+    clips = [clip("long", "2019-05-03T10:00:00Z", 600), clip("a", "2019-05-03T10:01:00Z", 10),
+             clip("b", "2019-05-03T10:05:00Z", 10)]
+    assert groups(clips) == [["long", "a", "b"]]
+
+
+def test_clips_without_a_time_of_day_stay_apart():
+    assert groups([clip("a", "2019-05-03"), clip("b", "2019-05-03"),
+                   clip("c", None), clip("d", None)]) == [["a"], ["b"], ["c"], ["d"]]
+
+
+def test_filing_part_of_a_group_leaves_the_rest(lib):
     env, cfg, conn = lib
     (env.footage / "peru").mkdir()
-    make_clip(env.footage / "peru" / "a.mov", duration=3, freq=440,
-              creation_time="2019-05-03T10:00:00Z")
-    make_clip(env.footage / "peru" / "b.mov", duration=4, freq=445,
-              creation_time="2019-05-03T15:00:00Z")
-    make_clip(env.footage / "peru" / "c.mov", duration=5, freq=450,
-              creation_time="2019-05-04T10:00:00Z")
+    for i, name in enumerate(("a", "b", "c")):
+        make_clip(env.footage / "peru" / f"{name}.mov", duration=3 + i, freq=440 + 5 * i,
+                  creation_time=f"2019-05-03T10:00:0{i}Z")
     run_script("scan", env)
-    shoots = inbox.shoots(conn, cfg)
-    assert [(s["folder_label"], s["day"], len(s["clips"])) for s in shoots] == [
-        ("peru", "2019-05-03", 2), ("peru", "2019-05-04", 1)]
+    (group,) = inbox.shoots(conn, cfg)
+    assert (group["folder_label"], group["day"], len(group["clips"])) == ("peru", "2019-05-03", 3)
+    first, *rest = [c["id"] for c in group["clips"]]
+    inbox.assign(conn, [first], [], [{"title": "Peru"}])
+    (left,) = inbox.shoots(conn, cfg)
+    assert [c["id"] for c in left["clips"]] == rest
 
 
 def test_assign_creates_project_on_the_spot_and_clears_the_inbox(lib):

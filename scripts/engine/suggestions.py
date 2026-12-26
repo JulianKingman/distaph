@@ -1,7 +1,7 @@
-"""What the project suggester is told about a shoot, and when to ask it again
+"""What the project suggester is told about a take, and when to ask it again
 (specs/10-undo-and-delete.md, "Smarter suggestions").
 
-For each shoot waiting in the Inbox the local model reads:
+For each take waiting in the Inbox (clips recorded at the same time) the local model reads:
   - your projects, each with its description and the titles of a few clips
     already filed in it (so it learns from what you've filed);
   - the projects that footage filmed within a few days of this shoot is in
@@ -16,7 +16,7 @@ Projects nearby in time and projects mentioned by name are also offered in
 the Inbox straight away, without the model (inbox.shoots), so filing one
 clip helps its neighbours at once.
 
-A shoot is asked about again when anything it was asked with changes (a
+A take is asked about again when anything it was asked with changes (a
 fingerprint of the whole question, in clip.suggest_input_hash): a new
 summary, a project's description, or something filed nearby.
 """
@@ -28,7 +28,7 @@ from datetime import date
 from functools import cache
 from pathlib import Path
 
-from engine.inbox import shoot_key
+from engine.inbox import takes
 from engine.media import local_day
 
 NEARBY_DAYS = 3
@@ -41,7 +41,7 @@ PROMPT = """You sort video footage into the owner's projects.
 PROJECTS (slug — name — description — clips already filed there):
 {projects}
 
-A SHOOT (clips filmed together):
+A SHOOT (clips filmed at the same time):
 Folder: {folder}
 Date: {day}
 Files: {files}
@@ -234,32 +234,28 @@ def _context(conn, members: list[dict]) -> dict:
             "seen": "\n".join(seen) or "(no frame descriptions yet)"}
 
 
-def waiting_shoots(conn) -> dict[str, list[dict]]:
-    """Shoots in the Inbox: clips not filed and not answered "no project"."""
-    shoots = defaultdict(list)
-    for r in conn.execute(
+def waiting_takes(conn) -> list[dict]:
+    """Takes in the Inbox: clips not filed and not answered "no project"."""
+    return takes([dict(r) for r in conn.execute(
             "SELECT * FROM clip WHERE removed_at IS NULL AND reviewed_at IS NULL "
             "AND id NOT IN (SELECT clip_id FROM clip_project) "
-            "ORDER BY capture_date, source_name"):
-        c = dict(r)
-        shoots[shoot_key(c)].append(c)
-    return shoots
+            "ORDER BY capture_date, source_name")])
 
 
 def questions(conn) -> list[dict]:
-    """Every waiting shoot with the question for the model, its fingerprint,
+    """Every waiting take with the question for the model, its fingerprint,
     and whether it needs asking (never asked, or asked something else)."""
     projects = project_lines(conn)
     # Examples of filed clips change with every filing; leaving them out of
-    # the fingerprint keeps one filing from re-asking about every shoot.
+    # the fingerprint keeps one filing from re-asking about every take.
     projects_plain = project_lines(conn, with_examples=False)
     filed = filed_days(conn)
     titles = {r["slug"]: r["title"] for r in conn.execute("SELECT slug, title FROM project")}
     terms = name_terms(conn)
     out = []
-    for key, members in waiting_shoots(conn).items():
-        folder, day = key.split("|")
-        near = nearby(filed, None if day == "undated" else day)
+    for take in waiting_takes(conn):
+        folder, day, members = take["folder"], take["day"] or "undated", take["members"]
+        near = nearby(filed, take["day"])
         fill = dict(
             folder=folder, day=day, nearby_days=NEARBY_DAYS,
             files=", ".join(c["source_name"] for c in members[:15])
@@ -272,7 +268,7 @@ def questions(conn) -> list[dict]:
             **_context(conn, members))
         prompt = PROMPT.format(projects=projects, **fill)
         h = hashlib.sha256(PROMPT.format(projects=projects_plain, **fill).encode()).hexdigest()
-        out.append({"key": key, "members": members, "prompt": prompt, "hash": h,
+        out.append({"key": take["key"], "folder": folder, "day": day, "members": members, "prompt": prompt, "hash": h,
                     "stale": any(c["suggest_input_hash"] != h for c in members)})
     return out
 

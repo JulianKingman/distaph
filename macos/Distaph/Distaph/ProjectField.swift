@@ -1,7 +1,7 @@
 // The project field (specs/15-choosing-projects.md): chosen projects as
 // removable tags, plus a search box that finds projects by their full path
-// and offers to make a new one. Used by the Inbox's shoot cards and the
-// Library's clip panel.
+// and offers to make a new one. Used by the Inbox's tagging bar and
+// the Library's clip panel.
 
 import AppKit
 import SwiftUI
@@ -78,6 +78,10 @@ struct ProjectField: View {
     var commitReady: Binding<Bool> = .constant(false)
     /// Set to true to put the cursor in the field; goes back to false once it has.
     var takeFocus: Binding<Bool> = .constant(false)
+    /// In the Inbox's bar at the bottom of the window: the list opens above
+    /// the field, and only when you type or press ↓, since the cursor stays
+    /// in the field from one group to the next.
+    var inBar = false
     @State private var text = ""
     @State private var editing = false
     @State private var focusRequest = 0
@@ -124,6 +128,7 @@ struct ProjectField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if showList && inBar { list }
             FlowLayout(spacing: 4) {
                 ForEach(picks) { p in tag(p) }
                 KeyField(text: $text, editing: $editing, focusRequest: focusRequest,
@@ -138,13 +143,13 @@ struct ProjectField: View {
                 .strokeBorder(editing ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: editing ? 2 : 1))
             .contentShape(Rectangle())
             .onTapGesture { focus() }
-            if showList { list }
+            if showList && !inBar { list }
         }
         .onChange(of: text) {
-            listHidden = false
+            listHidden = inBar && query.isEmpty
             highlighted = query.isEmpty ? nil : 0
         }
-        .onChange(of: editing) { if editing { listHidden = false } }
+        .onChange(of: editing) { if editing { listHidden = inBar && query.isEmpty } }
         .onChange(of: takeFocus.wrappedValue, initial: true) {
             guard takeFocus.wrappedValue else { return }
             focus()

@@ -1,6 +1,6 @@
 // The Inbox: everything that needs a decision from you. New footage grouped
-// into shoots (file each into one or more projects), clips with no date,
-// possible duplicates, and identical copies.
+// by take, with one bar to file whatever is ticked (specs/21-tick-and-tag.md),
+// clips with no date, possible duplicates, and identical copies.
 
 import AVKit
 import SwiftUI
@@ -8,13 +8,25 @@ import SwiftUI
 struct InboxView: View {
     @Environment(AppModel.self) private var model
     @State private var data: InboxData?
-    @State private var loading = false
     @State private var preview: PreviewClip?
-    /// A shoot being filed, and the ones after it: once it has left the
-    /// list, the cursor goes to the next one's project field.
-    @State private var leaving: (shoot: String, next: [String])?
-    /// The shoot whose project field should take the cursor.
-    @State private var focusShoot: String?
+    /// New footage the tagging bar at the bottom acts on (clip ids).
+    @State private var ticked: Set<String> = []
+    /// Projects in the tagging bar, and suggested ones taken out of it by hand
+    /// (so ticking something else doesn't bring them back).
+    @State private var picks: [ProjectPick] = []
+    @State private var removed: Set<String> = []
+    /// True once the projects in the bar were changed by hand.
+    @State private var chosen = false
+    /// Clips being filed or deleted, and all the new footage from their group
+    /// on, in order: once they have left the list, the next is ticked.
+    @State private var leaving: (clips: Set<String>, following: [String])?
+    /// The group ticked for you last, and what was to come after it. The rest
+    /// of a part-filed group can sit further down (groups are in the order they
+    /// were filmed); this is how the ones in between still get their turn.
+    @State private var walk: (clips: [String], following: [String])?
+    /// The group to scroll to.
+    @State private var scrollTo: String?
+    @State private var takeFocus = false
 
     var body: some View {
         Group {
@@ -25,32 +37,16 @@ struct InboxView: View {
                                            description: Text("New footage shows up here once Distaph has found it. Drop a folder on the window, or add a source in Settings."))
                 } else {
                     ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 18) {
-                                if !data.dupes.isEmpty {
-                                    Header(title: "Possible duplicates", detail: "Same length, frames that look alike. Watch both, then decide.")
-                                    ForEach(data.dupes) { DupeCard(item: $0) }
-                                }
-                                if !data.copies.isEmpty {
-                                    Header(title: "Identical copies", detail: "The same file in more than one place.")
-                                    ForEach(data.copies) { CopiesCard(item: $0) }
-                                }
-                                if !data.shoots.isEmpty {
-                                    Header(title: "New footage", detail: "Grouped by folder and day. File each shoot into one or more projects.")
-                                    ForEach(data.shoots) { s in
-                                        ShootCard(shoot: s, preview: $preview, takeFocus: focusBinding(s.id),
-                                                  willLeave: { willLeave(s.id) }, stayed: { leaving = nil })
-                                    }
-                                }
-                                if !data.undated.isEmpty {
-                                    Header(title: "No date", detail: "Distaph couldn't tell when these were filmed.")
-                                    ForEach(data.undated) { UndatedCard(item: $0, preview: $preview) }
-                                }
+                        ScrollView { list(data).padding(20) }
+                            .onChange(of: scrollTo) {
+                                if let id = scrollTo { proxy.scrollTo(id, anchor: .top); scrollTo = nil }
                             }
-                            .padding(20)
-                        }
-                        .onChange(of: focusShoot) {
-                            if let id = focusShoot { proxy.scrollTo(id, anchor: .top) }
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if !data.shoots.isEmpty {
+                            TaggingBar(clips: tickedClips, groups: data.shoots.filter { !ticked.isDisjoint(with: $0.clipIDs) },
+                                       picks: Binding { picks } set: { changePicks($0) },
+                                       takeFocus: $takeFocus, willLeave: willLeave)
                         }
                     }
                 }
@@ -63,27 +59,101 @@ struct InboxView: View {
         .sheet(item: $preview) { PreviewSheet(clip: $0) }
     }
 
+    private func list(_ data: InboxData) -> some View {
+        LazyVStack(alignment: .leading, spacing: 18) {
+            if !data.dupes.isEmpty {
+                Header(title: "Possible duplicates", detail: "Same length, frames that look alike. Watch both, then decide.")
+                ForEach(data.dupes) { DupeCard(item: $0) }
+            }
+            if !data.copies.isEmpty {
+                Header(title: "Identical copies", detail: "The same file in more than one place.")
+                ForEach(data.copies) { CopiesCard(item: $0) }
+            }
+            if !data.shoots.isEmpty {
+                Header(title: "New footage", detail: "Tick the clips that belong together, then choose their projects below.")
+                ForEach(Array(data.shoots.enumerated()), id: \.element.id) { i, s in
+                    VStack(alignment: .leading, spacing: 10) {
+                        if i == 0 || !s.sameDay(as: data.shoots[i - 1]) {
+                            dayHeader(data.shoots.filter { $0.sameDay(as: s) })
+                        }
+                        ShootCard(shoot: s, ticked: Binding { ticked } set: { tick($0) }, preview: $preview)
+                    }
+                }
+            }
+            if !data.undated.isEmpty {
+                Header(title: "No date", detail: "Distaph couldn't tell when these were filmed.")
+                ForEach(data.undated) { UndatedCard(item: $0, preview: $preview) }
+            }
+        }
+    }
+
+    /// The day and folder, with a tick box for everything from them.
+    private func dayHeader(_ groups: [Shoot]) -> some View {
+        let ids = Set(groups.flatMap(\.clipIDs))
+        return HStack(spacing: 8) {
+            TickBox(ids: ids, ticked: Binding { ticked } set: { tick($0) }, what: "everything from this day")
+            Text(groups[0].day.map { Fmt.day($0) } ?? "No date").font(.title3.bold())
+            Text([groups[0].folderLabel, "\(ids.count) clip\(ids.count == 1 ? "" : "s")"].joined(separator: " · "))
+                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.top, 4)
+    }
+
+    private var tickedClips: [ClipCard] {
+        (data?.shoots ?? []).flatMap(\.clips).filter { ticked.contains($0.id) }
+    }
+
     private func load() async {
+        let first = data == nil
         do { data = try await model.engine.call("inbox.items", as: InboxData.self) }
         catch { model.alert = error.localizedDescription }
-        advance()
+        guard let shoots = data?.shoots else { return }
+        ticked.formIntersection(shoots.flatMap(\.clipIDs))
+        if first, let s = shoots.first { tick(Set(s.clipIDs)) }
+        advance(shoots)
     }
 
-    private func willLeave(_ id: String) {
-        guard let shoots = data?.shoots, let i = shoots.firstIndex(where: { $0.id == id }) else { return }
-        leaving = (id, shoots[(i + 1)...].map(\.id))
+    /// Change the ticks, and with them the suggested project in the bar.
+    private func tick(_ ids: Set<String>) {
+        ticked = ids
+        if !chosen { picks = guess().filter { !removed.contains($0.id) } }
     }
 
-    /// Move on once the filed shoot is gone from the list (a refresh for
-    /// something else can come first).
-    private func advance() {
-        guard let l = leaving, let shoots = data?.shoots, !shoots.contains(where: { $0.id == l.shoot }) else { return }
+    /// The best suggestion, when every ticked group has the same one.
+    private func guess() -> [ProjectPick] {
+        let groups = (data?.shoots ?? []).filter { !ticked.isDisjoint(with: $0.clipIDs) }
+        let best = groups.map { $0.suggested.first.map(model.pick) }
+        guard let first = best.first ?? nil, best.allSatisfy({ $0?.id == first.id }) else { return [] }
+        return [first]
+    }
+
+    private func changePicks(_ new: [ProjectPick]) {
+        removed.formUnion(Set(picks.map(\.id)).subtracting(new.map(\.id)))
+        picks = new
+        chosen = !new.isEmpty
+    }
+
+    private func willLeave(_ ids: [String]) {
+        if let walk, Set(ids).isSubset(of: walk.clips) {
+            leaving = (Set(ids), walk.following)
+            return
+        }
+        let shoots = data?.shoots ?? []
+        guard let i = shoots.firstIndex(where: { !Set(ids).isDisjoint(with: $0.clipIDs) }) else { return }
+        leaving = (Set(ids), shoots[i...].flatMap(\.clipIDs))
+    }
+
+    /// Once the filed clips are gone from the list (a refresh for something
+    /// else can come first), tick what comes next: the rest of their group, or
+    /// the group after it.
+    private func advance(_ shoots: [Shoot]) {
+        guard let l = leaving, l.clips.isDisjoint(with: shoots.flatMap(\.clipIDs)) else { return }
         leaving = nil
-        focusShoot = l.next.first { id in shoots.contains { $0.id == id } }
-    }
-
-    private func focusBinding(_ id: String) -> Binding<Bool> {
-        Binding { focusShoot == id } set: { if !$0, focusShoot == id { focusShoot = nil } }
+        picks = []; removed = []; chosen = false
+        let next = l.following.lazy.compactMap { id in shoots.first { $0.clipIDs.contains(id) } }.first
+        tick(Set(next?.clipIDs ?? []))
+        walk = next.map { ($0.clipIDs, l.following) }
+        if let next { scrollTo = next.id; takeFocus = true }
     }
 }
 
@@ -136,122 +206,107 @@ private struct Card<Content: View>: View {
 
 // MARK: Shoots
 
+/// A tick box for some clips: ticked, empty, or a dash when only some are.
+struct TickBox: View {
+    let ids: Set<String>
+    @Binding var ticked: Set<String>
+    let what: String
+
+    var body: some View {
+        let on = ids.intersection(ticked).count
+        Button { ticked = on == ids.count ? ticked.subtracting(ids) : ticked.union(ids) } label: {
+            Image(systemName: on == 0 ? "square" : on == ids.count ? "checkmark.square.fill" : "minus.square.fill")
+                .font(.title3)
+                .foregroundStyle(on == 0 ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+        }
+        .buttonStyle(.plain)
+        .help((on == ids.count ? "Untick " : "Tick ") + what)
+        .accessibilityLabel("Tick " + what)
+        .accessibilityValue(on == 0 ? "not ticked" : on == ids.count ? "ticked" : "some ticked")
+    }
+}
+
+/// Clips recorded at the same time (specs/21-tick-and-tag.md).
 struct ShootCard: View {
     @Environment(AppModel.self) private var model
     let shoot: Shoot
+    @Binding var ticked: Set<String>
     @Binding var preview: PreviewClip?
-    /// Set to put the cursor in this card's project field.
-    @Binding var takeFocus: Bool
-    /// Called before this shoot is filed (or marked No Project), and if that fails.
-    let willLeave: () -> Void
-    let stayed: () -> Void
-    @State private var picks: [ProjectPick] = []
-    @State private var seeded = false
-    @State private var returnFiles = false
-    @State private var working = false
     @State private var hovered: (id: String, t: Double)?
 
     var body: some View {
         Card {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                TickBox(ids: Set(shoot.clipIDs), ticked: $ticked,
+                        what: shoot.clips.count == 1 ? "this clip" : "these \(shoot.clips.count) clips")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
-                    Text([title == shoot.folderLabel ? nil : shoot.folderLabel,
-                          shoot.day.map { Fmt.day($0) } ?? "No date", shoot.source,
+                    Text([Fmt.time(shoot.clips.first?.captureDate),
                           "\(shoot.clips.count) clip\(shoot.clips.count == 1 ? "" : "s")",
-                          Fmt.duration(shoot.clips.compactMap(\.durationS).reduce(0, +))]
+                          Fmt.duration(shoot.clips.compactMap(\.durationS).reduce(0, +)), shoot.source]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let s = shoot.suggested.first {
+                    Label(model.pickLabel(model.pick(s)) + "?", systemImage: "sparkles")
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        .help("Distaph's guess: " + s.reason)
+                } else if shoot.waitingForSuggestion {
+                    Text("No guess yet: Process makes one").font(.callout).foregroundStyle(.secondary)
+                }
                 Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shoot.folder)]) } label: {
                     Image(systemName: "folder")
                 }.buttonStyle(.borderless).help(shoot.folder)
             }
-            HStack(alignment: .top, spacing: 16) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(shoot.clips) { c in
-                            Button { open(c, at: hovered?.id == c.id ? hovered!.t : 0) } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Thumb(path: c.thumb, available: c.available, width: 150,
-                                          scrub: Scrub(duration: c.durationS ?? 0)) { t in
-                                        hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
-                                    }
-                                    Text(c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
-                                    Text(Fmt.duration(c.durationS)).font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }.buttonStyle(.plain)
-                            .contextMenu {
-                                Button("Move to Trash…") { Task { await model.askDelete([c.id]) } }
-                            }
-                        }
-                    }
+            if shoot.clips.count <= 3 {
+                HStack(alignment: .top, spacing: 16) {
+                    HStack(alignment: .top, spacing: 8) { ForEach(shoot.clips) { thumb($0) } }
+                    summary.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(width: CGFloat(min(shoot.clips.count, 3)) * 158 - 8)
-                summary.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                FlowLayout(spacing: 8) { ForEach(shoot.clips) { thumb($0) } }
+                summary
             }
             Reel(clips: shoot.clips.map { Reel.Item(id: $0.id, thumb: $0.thumb, duration: $0.durationS ?? 0) }) { id, t in
                 if let c = shoot.clips.first(where: { $0.id == id }) { open(c, at: t) }
             }
-            if shoot.waitingForSuggestion {
-                Label("Process to get project suggestions — or choose yourself.", systemImage: "sparkles")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            HStack(alignment: .top, spacing: 10) {
-                Text("Projects").foregroundStyle(.secondary).padding(.top, 6)
-                VStack(alignment: .leading, spacing: 6) {
-                    ProjectField(picks: $picks, onCommit: { if !picks.isEmpty, !working { Task { await file() } } },
-                                 commitReady: $returnFiles, takeFocus: $takeFocus)
-                    let chosen = Set(picks.map(\.id))
-                    let rest = suggestions.filter { !chosen.contains($0.id) }
-                    if !rest.isEmpty {
-                        SuggestionLinks(items: rest) { p in picks.append(p) }
-                    }
-                }
-            }
-            HStack {
-                Button { Task { await model.askDelete(shoot.clips.map(\.id)) } } label: {
-                    Image(systemName: "trash")
-                }
-                .disabled(working)
-                .help(shoot.clips.count == 1 ? "Move this clip's footage to the Trash"
-                      : "Move these \(shoot.clips.count) clips' footage to the Trash")
-                Spacer()
-                Button("No Project") { Task { await noProject() } }
-                    .disabled(working)
-                    .help("None of the projects fit: take it out of the Inbox without filing it")
-                Button { Task { await file() } } label: {
-                    HStack(spacing: 5) {
-                        Text("File")
-                        // Return in the project field files: say so on the button.
-                        if returnFiles && !picks.isEmpty { Image(systemName: "return") }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(picks.isEmpty || working)
-                .help("File \(shoot.clips.count == 1 ? "this clip" : "these \(shoot.clips.count) clips") in the projects above (Return in the field)")
-            }
         }
-        .onAppear {
-            guard !seeded else { return }
-            seeded = true
-            if let first = suggestions.first { picks = [first.pick] }
+        .overlay {
+            if !ticked.isDisjoint(with: shoot.clipIDs) {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(.tint, lineWidth: 1.5)
+            }
         }
     }
 
-    private var suggestions: [SuggestionLinks.Item] {
-        shoot.suggested.map { s in
-            let pick = s.isNew ? ProjectPick(title: s.title, parent: model.existingParent(of: s.project))
-                               : .existing(s.project)
-            return SuggestionLinks.Item(pick: pick, label: model.pickLabel(pick), reason: s.reason, nearby: s.nearby)
+    private func thumb(_ c: ClipCard) -> some View {
+        Button { open(c, at: hovered?.id == c.id ? hovered!.t : 0) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Thumb(path: c.thumb, available: c.available, width: 150,
+                      scrub: Scrub(duration: c.durationS ?? 0)) { t in
+                    hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
+                }
+                Text(c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
+                Text(Fmt.duration(c.durationS)).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topLeading) {
+            if shoot.clips.count > 1 {
+                TickBox(ids: [c.id], ticked: $ticked, what: "this clip")
+                    .background(.regularMaterial, in: .rect(cornerRadius: 4))
+                    .padding(5)
+            }
+        }
+        .contextMenu {
+            Button("Move to Trash…") { Task { await model.askDelete([c.id]) } }
         }
     }
 
-    /// One clip: what it's about. Several: the folder (each clip's summary
-    /// is listed beside the thumbnails).
+    /// One clip: what it's about. Several: the same, when the first says it
+    /// (each clip's summary is listed beside the thumbnails).
     private var title: String {
-        shoot.clips.count == 1 ? (shoot.clips[0].about ?? shoot.folderLabel) : shoot.folderLabel
+        shoot.clips.lazy.compactMap(\.about).first ?? shoot.folderLabel
     }
 
     @ViewBuilder
@@ -277,24 +332,92 @@ struct ShootCard: View {
     private func open(_ c: ClipCard, at t: Double) {
         preview = PreviewClip(id: c.id, title: c.about ?? c.name ?? c.path, start: t)
     }
+}
 
-    private func file() async {
-        await assign(picks.compactMap(\.slug), picks.filter(\.isNew).map(\.newSpec))
+/// The bar under the Inbox: projects for the ticked clips.
+private struct TaggingBar: View {
+    @Environment(AppModel.self) private var model
+    let clips: [ClipCard]
+    /// Groups with a ticked clip, for their suggestions.
+    let groups: [Shoot]
+    @Binding var picks: [ProjectPick]
+    @Binding var takeFocus: Bool
+    /// Called with the clips about to be filed or deleted.
+    let willLeave: ([String]) -> Void
+    @State private var returnFiles = false
+    @State private var working = false
+
+    private var ids: [String] { clips.map(\.id) }
+    private var canFile: Bool { !clips.isEmpty && !picks.isEmpty && !working }
+    private var theClips: String { clips.count == 1 ? "the ticked clip" : "the \(clips.count) ticked clips" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 10) {
+                Text(clips.isEmpty ? "Nothing ticked" : "\(clips.count) clip\(clips.count == 1 ? "" : "s") ticked")
+                    .font(.headline).monospacedDigit().padding(.bottom, 6)
+                ProjectField(picks: $picks, onCommit: { if canFile { Task { await file() } } },
+                             commitReady: $returnFiles, takeFocus: $takeFocus, inBar: true)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Button { Task { willLeave(ids); await model.askDelete(ids) } } label: { Image(systemName: "trash") }
+                    .disabled(clips.isEmpty || working)
+                    .help("Move the footage of \(theClips) to the Trash")
+                if !suggestions.isEmpty {
+                    SuggestionLinks(items: suggestions) { p in picks.append(p) }
+                }
+                Spacer(minLength: 0)
+                Button("No Project") { Task { await noProject() } }
+                    .disabled(clips.isEmpty || working)
+                    .help("None of the projects fit: take \(theClips) out of the Inbox without filing")
+                Button { Task { await file() } } label: {
+                    HStack(spacing: 5) {
+                        Text("File")
+                        // Return in the project field files: say so on the button.
+                        if returnFiles && canFile { Image(systemName: "return") }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canFile)
+                .help("File \(theClips) in the projects above (Return in the field)")
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 
-    private func assign(_ projects: [String], _ new: [[String: Any]]) async {
+    /// Every ticked group's best suggestion, then their others.
+    private var suggestions: [SuggestionLinks.Item] {
+        var seen = Set(picks.map(\.id))
+        let all = groups.compactMap(\.suggested.first) + groups.flatMap { $0.suggested.dropFirst() }
+        return all.compactMap { s in
+            let pick = model.pick(s)
+            guard seen.insert(pick.id).inserted else { return nil }
+            return SuggestionLinks.Item(pick: pick, label: model.pickLabel(pick), reason: s.reason, nearby: s.nearby)
+        }.prefix(5).map { $0 }
+    }
+
+    private func file() async {
         working = true
         defer { working = false }
-        willLeave()
-        if await model.perform("inbox.assign", ["clip_ids": shoot.clips.map(\.id), "projects": projects,
-                                                "new_projects": new], as: AssignResult.self) == nil { stayed() }
+        willLeave(ids)
+        await model.perform("inbox.assign", ["clip_ids": ids, "projects": picks.compactMap(\.slug),
+                                             "new_projects": picks.filter(\.isNew).map(\.newSpec)], as: AssignResult.self)
     }
 
     private func noProject() async {
         working = true
         defer { working = false }
-        willLeave()
-        if await model.perform("inbox.no_project", ["clip_ids": shoot.clips.map(\.id)], as: Nothing.self) == nil { stayed() }
+        willLeave(ids)
+        await model.perform("inbox.no_project", ["clip_ids": ids], as: Nothing.self)
+    }
+}
+
+extension AppModel {
+    /// A suggestion as something to put in the project field.
+    func pick(_ s: Suggestion) -> ProjectPick {
+        s.isNew ? ProjectPick(title: s.title, parent: existingParent(of: s.project)) : .existing(s.project)
     }
 }
 
