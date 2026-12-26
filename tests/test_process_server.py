@@ -2,8 +2,12 @@
 (JSON Lines requests, save after changes)."""
 
 import json
+import os
 import subprocess
 import sys
+import time
+
+import pytest
 
 from conftest import SCRIPTS, child_env, make_clip, rows, run_process, run_script
 
@@ -125,3 +129,29 @@ def test_process_events_carry_their_time(env):
     make_clip(env.footage / "a.mov", duration=3, freq=440)
     events = run_process(env, "--stages", "scan")
     assert all(isinstance(e.get("at"), float) for e in events), events
+
+
+def test_a_finished_job_does_not_block_the_next_one(env, tmp_path, monkeypatch):
+    """The engine starts jobs and outlives them: once one has ended it must not
+    be reported as still running ("scan is already running")."""
+    sys.path.insert(0, str(SCRIPTS))
+    from common import load_config
+    from engine import jobs
+    cfg = load_config(str(env.cfg))
+    job = tmp_path / "job"
+    job.write_text("#!/bin/sh\nread -r _ < \"$1\"\n")  # runs until told to end
+    job.chmod(0o755)
+    gate = tmp_path / "gate"
+    os.mkfifo(gate)
+    monkeypatch.setattr(jobs, "SCRIPTS", tmp_path)
+
+    jobs.start(cfg, "job", [str(gate)], kind="scan")
+    with pytest.raises(RuntimeError, match="scan is already running"):
+        jobs.start(cfg, "job", [str(gate)], kind="process")
+    gate.write_text("end\n")
+    deadline = time.time() + 10
+    while jobs.running(cfg) and time.time() < deadline:
+        time.sleep(0.05)
+    assert jobs.running(cfg) == []
+    jobs.start(cfg, "job", [str(gate)], kind="process")
+    gate.write_text("end\n")

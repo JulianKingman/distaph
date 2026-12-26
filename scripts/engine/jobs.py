@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -69,6 +70,9 @@ def start(cfg, name: str, args: list[str], *, kind: str | None = None) -> dict:
         proc = subprocess.Popen(
             [str(SCRIPTS / name), *args], stdout=out, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, env=child_env(cfg), start_new_session=True)
+    # Collect its exit as soon as it ends. Until someone does, macOS keeps the
+    # dead process listed, and pid_alive() would call the job still running.
+    threading.Thread(target=proc.wait, daemon=True).start()
     meta = {"kind": kind, "pid": proc.pid, "log": str(log), "started": stamp}
     (d / f"{kind}.pid").write_text(json.dumps(meta))
     return meta
