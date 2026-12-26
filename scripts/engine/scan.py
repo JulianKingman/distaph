@@ -15,6 +15,7 @@ from pathlib import Path
 
 from common import (VIDEO_EXTS, clip_id_for, fingerprint, now_iso, sources,
                     transaction)
+from engine import angles
 from engine.media import ffprobe, parse_capture_date, probe_facts
 
 TAKE_ANGLE_RE = re.compile(r"^(?P<stem>.+)_(?P<angle>[AB])$", re.IGNORECASE)
@@ -70,7 +71,7 @@ def pair_take_group(conn, clip_id: str, path: Path, duration_s: float) -> tuple[
     other = "B" if angle == "A" else "A"
     for r in conn.execute(
             "SELECT c.id, c.duration_s, f.path FROM file f JOIN clip c ON c.id = f.clip_id "
-            "WHERE f.status = 'present' AND c.id != ?", (clip_id,)):
+            "WHERE f.status = 'present' AND c.take_fixed = 0 AND c.id != ?", (clip_id,)):
         p = Path(r["path"])
         if (p.parent == path.parent and p.stem.lower() == f"{stem}_{other}".lower()
                 and abs((r["duration_s"] or 0) - duration_s) <= TAKE_DURATION_TOL_S):
@@ -180,6 +181,7 @@ def scan(conn, cfg, *, only: list[str] | None = None, progress=None) -> dict:
                 conn.execute("UPDATE file SET status = 'missing' WHERE path = ?", (spath,))
                 report["missing"].append({"clip_id": prev["clip_id"], "file": spath})
         refresh_clip_paths(conn)
+    angles.link(conn)
     return report
 
 

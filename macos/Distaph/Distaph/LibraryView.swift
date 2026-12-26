@@ -6,7 +6,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
-    @State private var page: ClipPage?
+    @State private var page: TakePage?
     @State private var project: String?
     @State private var untagged = false
     @State private var undated = false
@@ -46,7 +46,8 @@ struct LibraryView: View {
             }
             .frame(minWidth: 420)
             if let selected {
-                ClipDetailView(clipID: selected, startAt: startAt) { self.selected = nil }
+                ClipDetailView(clipID: selected, startAt: startAt,
+                               switchTo: { id, t in startAt = t; self.selected = id }) { self.selected = nil }
                     .id("\(selected)@\(startAt)")  // a new start point reopens it there
                     .frame(minWidth: 380, idealWidth: 460)
             }
@@ -95,7 +96,7 @@ struct LibraryView: View {
             Toggle("In no project", isOn: $untagged)
             Toggle("No date", isOn: $undated)
             Spacer()
-            if let page { Text("\(page.total) clips").foregroundStyle(.secondary).monospacedDigit() }
+            if let page { Text(page.clips == page.total ? "\(page.clips) clips" : "\(page.total) takes, \(page.clips) clips").foregroundStyle(.secondary).monospacedDigit() }
         }
         .labelsHidden()
         .padding(10)
@@ -151,36 +152,11 @@ struct LibraryView: View {
 
     private var grid: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 14) {
-                ForEach(page?.clips ?? []) { c in
-                    Button { startAt = hovered?.id == c.id ? hovered!.t : 0; selected = c.id } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Thumb(path: c.thumb, available: c.available, width: 170,
-                                  scrub: Scrub(duration: c.durationS ?? 0)) { t in
-                                hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
-                            }
-                                .overlay(alignment: .bottomTrailing) {
-                                    Text(Fmt.duration(c.durationS)).font(.caption2.monospacedDigit())
-                                        .padding(.horizontal, 4).background(.black.opacity(0.6), in: .rect(cornerRadius: 3))
-                                        .foregroundStyle(.white).padding(4)
-                                }
-                                .overlay {
-                                    if selected == c.id { RoundedRectangle(cornerRadius: 6).strokeBorder(.tint, lineWidth: 3) }
-                                }
-                            Text((sort == "name" ? nil : c.about) ?? c.name ?? (c.path as NSString).lastPathComponent).font(.caption).lineLimit(1)
-                            Text(sort == "added" ? "Added \(Fmt.day(c.ingestedAt))" : Fmt.day(c.captureDate)).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .frame(width: 170)
-                    }
-                    .buttonStyle(.plain)
-                    .help(c.visualSummary ?? c.path)
-                    .contextMenu {
-                        Button("Move to Trash…") { Task { await model.askDelete([c.id]) { if selected == c.id { selected = nil } } } }
-                    }
-                }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .top)], spacing: 14) {
+                ForEach(page?.takes ?? []) { take in card(take) }
             }
             .padding(12)
-            if let page, page.clips.count < page.total {
+            if let page, page.takes.count < page.total {
                 Button("Show More") { Task { await loadMore() } }.padding(.bottom)
             }
         }
@@ -188,6 +164,71 @@ struct LibraryView: View {
             if let page, page.total == 0 {
                 ContentUnavailableView("No clips", systemImage: "film", description: Text("Nothing matches these filters."))
             }
+        }
+    }
+
+    /// One take: its angles side by side, under one title and date.
+    private func card(_ take: Take) -> some View {
+        let first = take.clips[0]
+        let across = min(take.clips.count, 3)
+        let rows = stride(from: 0, to: take.clips.count, by: across).map {
+            Array(take.clips[$0..<min($0 + across, take.clips.count)])
+        }
+        return VStack(alignment: .leading, spacing: 3) {
+            VStack(spacing: 2) {
+                ForEach(rows, id: \.first?.id) { row in
+                    HStack(spacing: 2) {
+                        ForEach(row) { c in
+                            angle(c, of: take, width: (170 - 2 * CGFloat(row.count - 1)) / CGFloat(row.count))
+                        }
+                    }
+                }
+            }
+            Button { startAt = 0; selected = first.id } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text((sort == "name" ? nil : first.about) ?? first.name ?? (first.path as NSString).lastPathComponent)
+                        .font(.caption).lineLimit(1)
+                    Text(sort == "added" ? "Added \(Fmt.day(first.ingestedAt))" : Fmt.day(first.captureDate))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(width: 170)
+    }
+
+    private func angle(_ c: ClipSummary, of take: Take, width: CGFloat) -> some View {
+        Button { startAt = hovered?.id == c.id ? hovered!.t : 0; selected = c.id } label: {
+            Thumb(path: c.thumb, available: c.available, width: width, height: 170 * 9 / 16,
+                  scrub: Scrub(duration: c.durationS ?? 0)) { t in
+                hovered = t.map { (c.id, $0) } ?? (hovered?.id == c.id ? nil : hovered)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Text(Fmt.duration(c.durationS)).font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 4).background(.black.opacity(0.6), in: .rect(cornerRadius: 3))
+                    .foregroundStyle(.white).padding(4)
+            }
+            .overlay {
+                if selected == c.id { RoundedRectangle(cornerRadius: 6).strokeBorder(.tint, lineWidth: 3) }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(c.visualSummary ?? c.path)
+        .accessibilityLabel(c.about ?? c.name ?? c.path)
+        .contextMenu {
+            if take.clips.count > 1 {
+                Button("Separate From Other Angles") {
+                    Task { await model.perform("angles.separate", ["clip_id": c.id], as: Nothing.self) }
+                }
+            }
+            if let selected, !take.clips.contains(where: { $0.id == selected }) {
+                Button("Link as Angle of the Open Clip") {
+                    Task { await model.perform("angles.link", ["clip_ids": [selected, c.id]], as: String.self) }
+                }
+            }
+            Button("Move to Trash…") { Task { await model.askDelete([c.id]) { if selected == c.id { selected = nil } } } }
         }
     }
 
@@ -221,17 +262,17 @@ struct LibraryView: View {
     }
 
     private func load() async {
-        do { page = try await model.engine.call("library.clips", args, as: ClipPage.self) }
+        do { page = try await model.engine.call("library.takes", args, as: TakePage.self) }
         catch { model.alert = error.localizedDescription }
     }
 
     private func loadMore() async {
         guard let page else { return }
         var a = args
-        a["offset"] = page.clips.count
+        a["offset"] = page.takes.count
         do {
-            let more = try await model.engine.call("library.clips", a, as: ClipPage.self)
-            self.page = ClipPage(total: more.total, offset: 0, clips: page.clips + more.clips)
+            let more = try await model.engine.call("library.takes", a, as: TakePage.self)
+            self.page = TakePage(total: more.total, clips: more.clips, takes: page.takes + more.takes)
         } catch { model.alert = error.localizedDescription }
     }
 
@@ -253,6 +294,8 @@ struct ClipDetailView: View {
     let clipID: String
     let startAt: Double
     var inSheet = false  // opened from the Inbox: it has its own Done button
+    /// Open another angle of the same take at a time in it.
+    var switchTo: ((String, Double) -> Void)? = nil
     let close: () -> Void
     @State private var clip: ClipDetail?
     @State private var player = ClipPlayer()
@@ -388,6 +431,22 @@ struct ClipDetailView: View {
                 .font(.callout).foregroundStyle(.secondary)
             Text("Added to your library \(Fmt.day(c.ingestedAt))")
                 .font(.callout).foregroundStyle(.secondary)
+            if let switchTo, !c.angles.isEmpty {
+                Text("Other angles").font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(c.angles) { o in
+                            Button {
+                                let end = max(0, (o.durationS ?? 0) - 0.5)
+                                switchTo(o.id, min(max(0, player.currentTime + o.offset), end))
+                            } label: { Thumb(path: o.thumb, available: o.available, width: 110) }
+                                .buttonStyle(.plain)
+                                .help("Watch this moment from \(o.name ?? "the other angle")")
+                                .accessibilityLabel("Switch to \(o.name ?? "the other angle")")
+                        }
+                    }
+                }
+            }
             if let a = c.clipAbout { Text(a).font(.title3.bold()) }
             ClipSummaryText(said: c.clipSummary, shows: c.clipShows ?? (c.clipAbout == nil ? c.visualSummary : nil))
                 .font(.callout)

@@ -417,8 +417,8 @@ private struct IdleDetail: View {
 }
 
 enum ProcessingFmt {
-    static let order = ["scan", "thumbnails", "transcribe", "caption", "summarize", "suggest",
-                        "duplicates", "index"]
+    static let order = ["scan", "thumbnails", "duplicates", "transcribe", "caption", "summarize",
+                        "suggest", "index"]
 
     /// How many are waiting for a step, where the engine counts it.
     static func waiting(_ stage: String, _ p: Pending?) -> Int? {

@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common
 from common import (OldLibraryError, commit_library, load_config, open_db,
                     resolve_path, sources)
-from engine import (assistants, clips, imports, inbox, jobs, library, narratives, notes,
+from engine import (angles, assistants, clips, imports, inbox, jobs, library, narratives, notes,
                     projects, rpc, search, settings, stories, undo, videos)
 
 SAVE_AFTER_IDLE_S = 4.0
@@ -57,6 +57,7 @@ UNDO_LABELS = {
     "inbox.no_project": "None Fit", "inbox.set_date": "Set Date",
     "inbox.dupe_same": "Remove Duplicate", "inbox.dupe_different": "Not Duplicates",
     "inbox.copies_keep": "Remove Copies", "inbox.copies_keep_all": "Keep Every Copy",
+    "angles.link": "Link as Angles", "angles.separate": "Separate Angles",
     "inbox.delete": "Delete", "projects.create": "New Project",
     "projects.rename": "Rename Project", "projects.set_notes": "Project Description",
     "projects.move": "Move Project", "projects.delete": "Delete Project",
@@ -88,6 +89,8 @@ class Server:
         undo.install(self.conn)
         if notes.move_old_file(self.conn, self.cfg):
             self.changed("editorial notes moved into the library database")
+        if angles.link(self.conn):  # libraries made before angles were found by time
+            self.changed("linked angles recorded at the same time")
         self.steps: dict[str, dict] = {}   # undo steps, by the app's name for them
         self.next_step = 1
         self.client = None  # who sent the request being handled (None: the app)
@@ -137,6 +140,16 @@ class Server:
 
         if cmd == "library.clips":
             return library.clips(c, cfg, **a)
+        if cmd == "library.takes":
+            return library.takes(c, cfg, **a)
+        if cmd == "angles.link":
+            r = angles.link_by_hand(c, a["clip_ids"])
+            self.changed(f"linked {len(a['clip_ids'])} clips as angles")
+            return r
+        if cmd == "angles.separate":
+            angles.separate(c, a["clip_id"])
+            self.changed(f"separated {a['clip_id']} from its other angles")
+            return None
         if cmd == "library.clip":
             return library.clip(c, cfg, a["id"])
         if cmd == "library.overview":

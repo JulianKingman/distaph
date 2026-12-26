@@ -20,6 +20,7 @@ from pathlib import Path
 from common import (full_hash, move_to_trash, now_iso, playable_path,
                     source_for, transaction)
 from engine import projects as projects_mod
+from engine.angles import start as start_of
 from engine.media import dates_in_text, local_day
 
 
@@ -29,29 +30,20 @@ class InboxError(ValueError):
 
 # ------------------------------------------------------------------ shoots
 
-def _start(clip: dict) -> float | None:
-    """When recording started, or None if only the day (or nothing) is known."""
-    d = clip["capture_date"]
-    if not d or len(d) <= 10:
-        return None
-    try:
-        return datetime.fromisoformat(d.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
-
-
 def takes(clips: list[dict]) -> list[dict]:
     """[{"key", "folder", "day", "members"}]: clips from one folder and day
     whose recordings overlap, such as a screen recording and the camera filming
-    the person at the screen. Any other clip is a take of its own."""
+    the person at the screen, and clips already linked as angles of one take
+    (engine/angles.py), wherever they are. Any other clip is a take of its own."""
     days: dict[tuple, list[dict]] = defaultdict(list)
     for c in clips:
         days[str(Path(c["path"]).parent), local_day(c["capture_date"])].append(c)
     out = []
     for (folder, day), members in days.items():
         end = None  # when the take being put together stops
-        for c in sorted(members, key=lambda c: (_start(c) is None, _start(c) or 0)):
-            start = _start(c)
+        for c in sorted(members, key=lambda c: (start_of(c) is None, start_of(c) or 0)):
+            # One you separated or linked by hand is only grouped by its link.
+            start = None if c.get("take_fixed") else start_of(c)
             stop = None if start is None else start + (c["duration_s"] or 0)
             if start is not None and end is not None and start < end:
                 out[-1]["members"].append(c)
@@ -60,7 +52,18 @@ def takes(clips: list[dict]) -> list[dict]:
                 out.append({"key": f"{folder}|{day}|{c['id']}", "folder": folder,
                             "day": day, "members": [c]})
                 end = stop
-    return out
+    linked: dict[str, dict] = {}  # by take_group
+    joined = []
+    for t in out:
+        groups = {c["take_group"] for c in t["members"] if c.get("take_group")}
+        into = next((linked[g] for g in groups if g in linked), None)
+        if into is None:
+            joined.append(t)
+        else:
+            into["members"] += t["members"]
+        for g in groups:
+            linked.setdefault(g, into or t)
+    return joined
 
 
 def clip_card(conn, cfg, c: dict) -> dict:

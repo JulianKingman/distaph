@@ -21,6 +21,8 @@ struct Thumb: View {
     let path: String?
     var available = true
     var width: CGFloat = 160
+    /// 16:9 unless given; a narrower one shows the middle of the picture.
+    var height: CGFloat? = nil
     var scrub: Scrub? = nil
     /// The time under the mouse while hovering (nil when it leaves): for
     /// "click to play from here".
@@ -32,34 +34,35 @@ struct Thumb: View {
 
     static let stripFrames = 20   // scripts/engine/media.py STRIP_FRAMES
 
-    private var height: CGFloat { width * 9 / 16 }
+    private var tall: CGFloat { height ?? width * 9 / 16 }
+    private var frameWidth: CGFloat { tall * 16 / 9 }  // of one frame in the strip
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Rectangle().fill(.quaternary)
             if let strip, let frame = frameIndex {
                 Image(nsImage: strip).resizable()
-                    .frame(width: width * CGFloat(Self.stripFrames), height: height)
-                    .offset(x: -CGFloat(frame) * width)
-                    .frame(width: width, height: height, alignment: .leading)
+                    .frame(width: frameWidth * CGFloat(Self.stripFrames), height: tall)
+                    .offset(x: -CGFloat(frame) * frameWidth - (frameWidth - width) / 2)
+                    .frame(width: width, height: tall, alignment: .leading)
                     .clipped()
                 Rectangle().fill(.tint)
                     .frame(width: max(2, width * (hoverFraction ?? 0)), height: 2)
             } else if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-                    .frame(width: width, height: height).clipped()
+                    .frame(width: width, height: tall).clipped()
             } else {
                 Image(systemName: "film").foregroundStyle(.tertiary)
-                    .frame(width: width, height: height)
+                    .frame(width: width, height: tall)
             }
             if !available {
                 Rectangle().fill(.black.opacity(0.45))
                 Image(systemName: "externaldrive.badge.xmark").foregroundStyle(.white)
-                    .frame(width: width, height: height)
+                    .frame(width: width, height: tall)
                     .help("Its drive isn't connected")
             }
         }
-        .frame(width: width, height: height)
+        .frame(width: width, height: tall)
         .clipShape(.rect(cornerRadius: 6))
         .contentShape(.rect)
         .onContinuousHover { phase in

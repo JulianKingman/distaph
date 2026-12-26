@@ -201,7 +201,7 @@ def build(config_path: str | None = None, session_file: Path | None = None) -> M
                                    for p in c["proposals"]],
             "lines": len(c["segments"]), "described_frames": len(c["keyframes"]),
             "not_processed_yet": c["waiting"],
-            "other_angles": c.get("take_siblings", []),
+            "other_angles": [a["id"] for a in c["angles"]],
             "possible_duplicates": c["possible_duplicates"],
             "connected": c["play_path"] is not None,
             "files": [{"path": f["path"], "drive": f["source"], "connected": f["available"]}

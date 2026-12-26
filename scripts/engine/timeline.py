@@ -13,6 +13,9 @@ from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
+from engine import angles
+
+
 class TimelineError(ValueError):
     pass
 
@@ -78,17 +81,25 @@ def resolve(conn, entries: list[dict]) -> list[dict]:
             if not s["take_group"]:
                 raise TimelineError(f"{s['id']}: pip requested but clip {s['clip_id']} has no "
                     "take-group sibling")
-            sib = conn.execute(
-                "SELECT id AS clip_id, path, fps, width, height, source_name, "
-                "duration_s FROM clip WHERE take_group = ? AND id != ?",
-                (s["take_group"], s["clip_id"])).fetchone()
-            if sib is None:
+            # Another angle that was recording for all of this line; failing
+            # that, the first, so the message below can say what's missing.
+            sibs = angles.others(conn, conn.execute(
+                "SELECT * FROM clip WHERE id = ?", (s["clip_id"],)).fetchone())
+            other = next((o for o in sibs if s["t_in"] + o["offset"] >= 0
+                          and s["t_out"] + o["offset"] <= o["duration_s"] + 0.5),
+                         sibs[0] if sibs else None)
+            if other is None:
                 raise TimelineError(f"{s['id']}: pip requested but no sibling in take group "
                     f"{s['take_group']}")
-            if s["t_out"] > sib["duration_s"] + 0.5:
+            sib = conn.execute(
+                "SELECT id AS clip_id, path, fps, width, height, source_name, "
+                "duration_s FROM clip WHERE id = ?", (other["id"],)).fetchone()
+            if s["t_in"] + other["offset"] < 0:
+                raise TimelineError(f"{s['id']}: pip sibling {sib['clip_id']} wasn't recording yet")
+            if s["t_out"] + other["offset"] > sib["duration_s"] + 0.5:
                 raise TimelineError(f"{s['id']}: pip sibling {sib['clip_id']} is shorter than "
                     f"the segment window ({sib['duration_s']}s < {s['t_out']}s)")
-            s["pip_clip"] = dict(sib)
+            s["pip_clip"] = {**dict(sib), "offset": other["offset"]}
         rows.append(s)
     if missing:
         raise TimelineError(f"unknown segment id(s): {', '.join(missing)} — run validate; "
@@ -166,13 +177,15 @@ def emit_fcpxml(name: str, segs: list[dict]) -> str:
             pip = s["pip_clip"]
             # Same wall-clock window from the simultaneously-recorded sibling:
             # the connected clip's offset lives in the parent's source time, so
-            # parent start == child offset aligns the two takes.
+            # parent start == child offset aligns the two takes. Its own start
+            # is shifted when it began recording earlier or later. (Breathing
+            # room can reach just before it began: clamp to its first frame.)
             spine.append(
                 f"<asset-clip {attrs}>\n"
                 f'              <asset-clip ref="{asset_for(pip)}" lane="1" '
                 f'name={quoteattr(s["id"] + "_pip")} '
                 f'offset="{rational(s["t_in"], s["fps"])}" '
-                f'start="{rational(s["t_in"], pip["fps"])}" '
+                f'start="{rational(max(0.0, s["t_in"] + pip["offset"]), pip["fps"])}" '
                 f'duration="{dur_frames * seq_num}/{seq_den}s" '
                 f'format="{fmt_for(pip)}">\n'
                 f'                <adjust-conform type="fit"/>\n'

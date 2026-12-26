@@ -8,10 +8,10 @@ runs this. Stages, each skipping work already done:
               with --import-list; specs/16-drop-and-import.md)
   scan        find new, moved and missing files in every available source
   thumbnails  a picture per clip
+  duplicates  clips that look like the same footage, and angles of one take
   transcribe  what's said (Whisper)
   caption     what's seen (Qwen2.5-VL keyframe descriptions)
   suggest     project suggestions per shoot (Qwen2.5-VL)
-  duplicates  clips that look like the same footage
   index       search embeddings
 then the library is written out as text and committed.
 
@@ -44,11 +44,11 @@ STAGES = {
     "import": "import-files",
     "scan": "scan",
     "thumbnails": "thumbs",
+    "duplicates": "dupes",  # before transcribing: angles that share sound are heard once
     "transcribe": "transcribe",
     "caption": "caption",
     "summarize": "summarize",
     "suggest": "suggest",
-    "duplicates": "dupes",
     "index": "embed",
 }
 VERB = {"import": "import", "scan": "read", "thumbnails": "make a thumbnail for",

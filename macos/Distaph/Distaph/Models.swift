@@ -101,9 +101,16 @@ struct JobRead: Decodable {
 
 // MARK: Library
 
-struct ClipPage: Decodable {
+/// The Library, a take at a time: `total` counts takes, `clips` their clips.
+struct TakePage: Decodable {
     let total: Int
-    let offset: Int
+    let clips: Int
+    let takes: [Take]
+}
+
+/// Clips recorded at the same time (specs/22-angles-together.md); most hold one.
+struct Take: Decodable, Identifiable {
+    let id: String
     let clips: [ClipSummary]
 }
 
@@ -147,7 +154,16 @@ struct ClipDetail: Decodable {
     let segments: [Segment]
     let keyframes: [Keyframe]
     let proposals: [ClipProposal]
-    let takeSiblings: [String]?
+    let angles: [OtherAngle]
+}
+
+struct OtherAngle: Decodable, Identifiable, Hashable {
+    let id: String
+    let name: String?
+    let durationS: Double?
+    let offset: Double   // added to a time in the open clip: the same instant in this one
+    let thumb: String?
+    let available: Bool
 }
 
 struct ClipFile: Decodable, Hashable {

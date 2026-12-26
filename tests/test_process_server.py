@@ -18,8 +18,8 @@ def test_process_runs_every_stage_and_reports_progress(env):
               creation_time="2024-05-01T10:00:00Z")
     events = run_process(env)
     stages = [e["stage"] for e in events if e["event"] == "stage_done"]
-    assert stages == ["scan", "thumbnails", "transcribe", "caption", "summarize", "suggest",
-                      "duplicates", "index"]
+    assert stages == ["scan", "thumbnails", "duplicates", "transcribe", "caption", "summarize",
+                      "suggest", "index"]
     assert events[-1]["ok"] is True, events
     assert any(e["event"] == "progress" and e["stage"] == "transcribe" for e in events)
     cid = rows(env, "SELECT id FROM clip")[0]["id"]

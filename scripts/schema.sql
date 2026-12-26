@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS clip (
     clip_summary_input_hash TEXT,     -- of the transcript + frame descriptions they came from
     visual_summary TEXT,
     visual_summary_input_hash TEXT,
-    take_group    TEXT,
+    take_group    TEXT,               -- clips recorded at the same time share one (engine/angles.py)
+    take_fixed    INTEGER NOT NULL DEFAULT 0, -- you linked or separated it: leave it alone
     is_canonical_audio INTEGER NOT NULL DEFAULT 1,
     ingested_at   TEXT NOT NULL,
     transcribed_at TEXT,

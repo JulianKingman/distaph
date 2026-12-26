@@ -221,6 +221,7 @@ def open_db(cfg: dict, db_override: str | None = None) -> sqlite3.Connection:
     _add_picture_moments(conn)
     _add_clip_summary_columns(conn)
     _add_story_columns(conn)
+    _add_take_fixed(conn)
     conn.executescript(SCHEMA_PATH.read_text())
     return conn
 
@@ -234,6 +235,13 @@ def _add_story_columns(conn):
         if cols and col not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT "
                          f"REFERENCES {ref} ON DELETE SET NULL")
+
+
+def _add_take_fixed(conn):
+    """Libraries made before angles could be corrected (specs/22-angles-together.md)."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(clip)")]
+    if cols and "take_fixed" not in cols:
+        conn.execute("ALTER TABLE clip ADD COLUMN take_fixed INTEGER NOT NULL DEFAULT 0")
 
 
 def _add_clip_summary_columns(conn):

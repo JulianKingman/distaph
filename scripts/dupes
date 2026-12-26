@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Progress, load_config, open_db
-from engine import dupes
+from engine import angles, dupes
 
 
 def main():
@@ -36,6 +36,8 @@ def main():
         prog.item(label)
 
     report = dupes.find(conn, progress=on_pair)
+    # Same time and length but different pictures: angles of one take.
+    angles.link(conn)
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:

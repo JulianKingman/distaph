@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from common import playable_path, source_for, sources, thumbs_dir
-from engine import clips as clips_mod, jobs, projects as projects_mod, suggestions, summaries
+from engine import angles, clips as clips_mod, jobs, projects as projects_mod, suggestions, summaries
 
 
 def thumb_url(cfg, clip_id: str) -> str | None:
@@ -33,10 +33,10 @@ SORTS = {
 }
 
 
-def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
-          before: str | None = None, untagged: bool = False, undated: bool = False,
-          source: str | None = None, ids: list[str] | None = None,
-          sort: str = "date", offset: int = 0, limit: int = 500) -> dict:
+def _filter(*, project: str | None = None, after: str | None = None,
+            before: str | None = None, untagged: bool = False, undated: bool = False,
+            source: str | None = None, ids: list[str] | None = None) -> tuple[str, list]:
+    """The WHERE for these filters (on clip `c`) and its values."""
     where = ["c.removed_at IS NULL"]
     params: list = []
     if project:
@@ -57,12 +57,50 @@ def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
         params.append(source.rstrip("/") + "/%")
     if ids:
         where.append(f"c.id IN ({','.join('?' * len(ids))})"); params += ids
+    return " AND ".join(where), params
+
+
+def clips(conn, cfg, *, sort: str = "date", offset: int = 0, limit: int = 500,
+          **filters) -> dict:
+    """One clip per row, filtered as in _filter."""
     order = SORTS[sort]
-    sql_where = " AND ".join(where)
+    sql_where, params = _filter(**filters)
     total = conn.execute(f"SELECT count(*) FROM clip c WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
         f"SELECT c.* FROM clip c WHERE {sql_where} ORDER BY {order} LIMIT ? OFFSET ?",
         params + [limit, offset]).fetchall()
+    return {"total": total, "offset": offset, "clips": _cards(conn, cfg, rows)}
+
+
+def takes(conn, cfg, *, sort: str = "date", offset: int = 0, limit: int = 300,
+          **filters) -> dict:
+    """The same, with clips recorded at the same time together
+    (engine/angles.py). `offset`, `limit` and `total` count takes, so one is
+    never split over two pages. A take is placed by its first angle, and
+    comes with every angle when any of them matches."""
+    order = SORTS[sort]
+    sql_where, params = _filter(**filters)
+    take = "coalesce(c.take_group, c.id)"
+    found = (f"WITH member AS (SELECT c.*, {take} AS take, row_number() OVER ("
+             f"PARTITION BY {take} ORDER BY c.capture_date IS NULL, {_MOMENT}, "
+             f"c.source_name, c.id) AS n FROM clip c WHERE c.removed_at IS NULL AND {take} IN "
+             f"(SELECT {take} FROM clip c WHERE {sql_where})) ")
+    total, n_clips = conn.execute(
+        found + "SELECT count(DISTINCT take), count(*) FROM member", params).fetchone()
+    page = [r["take"] for r in conn.execute(
+        found + f"SELECT c.take FROM member c WHERE c.n = 1 ORDER BY {order} LIMIT ? OFFSET ?",
+        params + [limit, offset])]
+    rows = conn.execute(
+        found + f"SELECT * FROM member WHERE take IN ({','.join('?' * len(page))}) ORDER BY n",
+        params + page).fetchall()
+    angles_of: dict[str, list[dict]] = {t: [] for t in page}
+    for r, card in zip(rows, _cards(conn, cfg, rows)):
+        angles_of[r["take"]].append(card)
+    return {"total": total, "clips": n_clips, "offset": offset,
+            "takes": [{"id": t, "clips": cs} for t, cs in angles_of.items()]}
+
+
+def _cards(conn, cfg, rows) -> list[dict]:
     projects: dict[str, list[str]] = {}
     if rows:
         ph = ",".join("?" * len(rows))
@@ -81,7 +119,7 @@ def clips(conn, cfg, *, project: str | None = None, after: str | None = None,
                     "projects": projects.get(r["id"], []),
                     "visual_summary": r["visual_summary"],
                     "about": r["clip_about"]})
-    return {"total": total, "offset": offset, "clips": out}
+    return out
 
 
 def clip(conn, cfg, clip_id: str) -> dict:
@@ -108,10 +146,10 @@ def clip(conn, cfg, clip_id: str) -> dict:
         "SELECT id, t, caption FROM keyframe WHERE clip_id = ? ORDER BY t", (clip_id,))]
     c["proposals"] = [dict(p) for p in conn.execute(
         "SELECT project, title, is_new, reason FROM proposal WHERE clip_id = ?", (clip_id,))]
-    if c["take_group"]:
-        c["take_siblings"] = [s["id"] for s in conn.execute(
-            "SELECT id FROM clip WHERE take_group = ? AND id != ?",
-            (c["take_group"], clip_id))]
+    c["angles"] = [{"id": o["id"], "name": o["source_name"], "duration_s": o["duration_s"],
+                    "offset": o["offset"], "thumb": thumb_url(cfg, o["id"]),
+                    "available": playable_path(conn, o["id"]) is not None}
+                   for o in angles.others(conn, r)]
     c["waiting"] = clips_mod.waiting(conn, cfg, r)
     c["possible_duplicates"] = clips_mod.possible_duplicates(conn, clip_id)
     return c
