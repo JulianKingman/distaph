@@ -8,8 +8,14 @@
 # Run: the build copies Distaph.app to the root of this folder, next to bin/.
 # The app holds no code or data, so it's safe to rebuild any time.
 #
+# --no-link leaves the `distaph` command alone (scripts/update builds a new
+# version in a temporary folder this way).
+#
 # Open Distaph with Option held to choose a different library.
 set -euo pipefail
+
+LINK=1
+[ "${1:-}" = "--no-link" ] && LINK=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
@@ -31,6 +37,7 @@ xcodebuild -quiet \
   SYMROOT="$WORK/build" OBJROOT="$WORK/obj" build
 
 echo "Built $ROOT/Distaph.app"
+[ "$LINK" = 1 ] || exit 0
 
 for dir in /opt/homebrew/bin "$HOME/.local/bin"; do
   if [ -d "$dir" ] && [ -w "$dir" ]; then

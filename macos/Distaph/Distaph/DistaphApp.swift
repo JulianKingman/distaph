@@ -21,6 +21,10 @@ struct DistaphApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.updater.checkNow() }
+                    .disabled(!model.updater.available)
+            }
             CommandGroup(before: .sidebar) {
                 ForEach(AppSection.allCases) { s in
                     Button(s.title) { model.section = s }
@@ -50,6 +54,12 @@ struct DistaphApp: App {
 /// the app, which isn't obvious (specs/13-one-engine.md §6).
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
+
+    /// A prepared update goes in once the app has quit (specs/23-updating.md).
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.updater.installOnQuit()
+    }
 
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -108,6 +118,8 @@ struct RootView: View {
         } message: { _ in
             Text("You can undo this with ⌘Z while Distaph is open, or put the files back from the Trash.")
         }
+        .sheet(isPresented: Binding(
+            get: { model.updater.showSheet }, set: { model.updater.showSheet = $0 })) { UpdateSheet() }
         .onAppear { model.undoManager = undoManager }
         .onChange(of: undoManager) { _, um in model.undoManager = um }
         .alert("Something went wrong", isPresented: Binding(

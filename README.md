@@ -62,6 +62,11 @@ choose a library folder or create one (`~/Distaph` is a good default), then
 opens your settings so you can point it at your footage drive. Hold **Option**
 while opening Distaph to switch libraries later.
 
+After that Distaph keeps itself up to date: it builds new versions in the
+background and installs them when you restart or quit it. Settings › Updates
+turns that off; **Distaph › Check for Updates…** looks right away. A checkout
+with your own edits or commits is left alone.
+
 You can also build the app by opening `macos/Distaph/Distaph.xcodeproj` and
 pressing Run. Either way it lands in `/Applications/Distaph/Distaph.app`.
 

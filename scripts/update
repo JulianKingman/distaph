@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""update — bring this Distaph install up to date (specs/23-updating.md).
+
+An install is a git checkout with Distaph.app built inside it. A new version
+is built in a separate folder first; only once that worked, and Distaph has
+quit, does the checkout move forward and the new app take the old one's place.
+
+  update status     what's installed and what's known to be newer (no network)
+  update check      ask GitHub first, then the same
+  update prepare    download and build the new version, without installing it
+  update install    install the prepared version once Distaph has quit
+                    (--pid: the app to wait for; --reopen: open it afterwards)
+  update result     how the last install went; forgotten once read
+
+Prints one JSON object. "state" is one of:
+  up_to_date  available  ready  blocked  failed
+"reason" says why for the last two.
+"""
+# Runs on the Python that comes with Xcode too (3.9), and as a copy outside
+# the checkout while that is being replaced: standard library only.
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+BRANCH = "main"
+REMOTE = f"refs/remotes/origin/{BRANCH}"
+APP = "Distaph.app"
+QUIT_WAIT_S = 60
+
+
+class UpdateError(Exception):
+    """A sentence a person can read."""
+
+
+class Install:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        key = hashlib.sha256(str(self.root).encode()).hexdigest()[:12]
+        self.work = Path.home() / "Library/Caches/com.distaph.app/update" / key
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.build = self.work / "build"
+        self.ready_file = self.work / "ready.json"
+        self.failed_file = self.work / "failed.json"
+        self.result_file = self.work / "result.json"
+
+    # ---------------------------------------------------------------- git
+
+    def git(self, *args: str, timeout: float | None = None) -> str:
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        p = subprocess.run(["git", "-C", str(self.root), *args], env=env,
+                           capture_output=True, text=True, timeout=timeout)
+        if p.returncode:
+            raise UpdateError(p.stderr.strip() or f"git {args[0]} failed")
+        return p.stdout.strip()
+
+    def commit(self, ref: str) -> str | None:
+        try:
+            return self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        except UpdateError:
+            return None
+
+    def describe(self, commit: str) -> dict:
+        short, date = self.git("log", "-1", "--format=%h %cd", "--date=short", commit).split()
+        return {"commit": short, "date": date}
+
+    def fetch(self) -> None:
+        try:
+            self.git("fetch", "--quiet", "origin", f"+refs/heads/{BRANCH}:{REMOTE}", timeout=180)
+        except subprocess.TimeoutExpired:
+            raise UpdateError("Couldn't reach GitHub: it took too long to answer.")
+        except UpdateError as e:
+            raise UpdateError(f"Couldn't reach GitHub to look for updates.\n{e}")
+
+    def blocked(self, target: str) -> str | None:
+        """Why this checkout should be left alone, if it should."""
+        branch = self.git("branch", "--show-current")
+        if branch != BRANCH:
+            return f"This copy of Distaph is on {branch or 'no branch'}, not {BRANCH}, so it isn't updated."
+        if self.git("rev-list", "--count", f"{target}..HEAD") != "0":
+            return "This copy of Distaph has commits of its own that aren't on GitHub, so it isn't updated."
+        if self.git("status", "--porcelain", "--untracked-files=no"):
+            return "Files in this copy of Distaph have been edited, so it isn't updated."
+        added = self.git("diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", target)
+        for name in filter(None, added.split("\0")):
+            if os.path.lexists(self.root / name):
+                return f"The update would overwrite a file you added: {name}. Move it somewhere else first."
+        return None
+
+    # ------------------------------------------------------------- status
+
+    def status(self) -> dict:
+        if not (self.root / ".git").exists():
+            return {"state": "blocked", "reason": "This copy of Distaph wasn't installed with git, so it can't update itself.",
+                    "installed": None, "latest": None, "changes": []}
+        head, target = self.commit("HEAD"), self.commit(REMOTE)
+        out = {"state": "up_to_date", "reason": None, "installed": self.describe(head),
+               "latest": self.describe(target or head), "changes": []}
+        if not target or target == head:
+            return out
+        if reason := self.blocked(target):
+            return dict(out, state="blocked", reason=reason)
+        out["changes"] = self.changes(head, target)
+        failed = read_json(self.failed_file)
+        if self.is_ready(target):
+            out["state"] = "ready"
+        elif failed and failed["commit"] == target:
+            out.update(state="failed", reason=failed["reason"])
+        else:
+            out["state"] = "available"
+        return out
+
+    def changes(self, head: str, target: str) -> list:
+        p = subprocess.run([sys.executable, str(self.root / "scripts/changelog"),
+                            "--json", "--after", head, "--to", target],
+                           capture_output=True, text=True)
+        if p.returncode:
+            raise UpdateError(f"Couldn't read what's new.\n{p.stderr.strip()}")
+        return json.loads(p.stdout)
+
+    def is_ready(self, target: str) -> bool:
+        ready = read_json(self.ready_file)
+        return bool(ready and ready["commit"] == target and (self.build / APP).is_dir())
+
+    # ------------------------------------------------------------ prepare
+
+    def prepare(self) -> dict:
+        with self.lock(wait_s=10):
+            self.fetch()
+            before = self.status()
+            if before["state"] not in ("available", "failed"):
+                return before
+            target = self.commit(REMOTE)
+            for f in (self.ready_file, self.failed_file):
+                f.unlink(missing_ok=True)
+            shutil.rmtree(self.build, ignore_errors=True)
+            self.export(target)
+            p = subprocess.run([str(self.build / "macos/build-app"), "--no-link"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, errors="replace")
+            if p.returncode or not (self.build / APP).is_dir():
+                tail = "\n".join(p.stdout.strip().splitlines()[-15:])
+                write_json(self.failed_file, {
+                    "commit": target, "reason": f"The new version couldn't be built on this Mac.\n{tail}"})
+            else:
+                write_json(self.ready_file, {"commit": target})
+            return self.status()
+
+    def export(self, commit: str) -> None:
+        self.build.mkdir(parents=True)
+        tar = self.work / "source.tar"
+        self.git("archive", "--format=tar", "-o", str(tar), commit)
+        with tarfile.open(tar) as t:
+            t.extractall(self.build)
+        tar.unlink()
+
+    # ------------------------------------------------------------ install
+
+    def start_installer(self, pid: int, reopen: bool) -> dict:
+        """Hand over to a copy of this script outside the checkout, which
+        outlives the app."""
+        copy = self.work / "installer"
+        shutil.copy2(__file__, copy)
+        args = [sys.executable, str(copy), "install-now", "--root", str(self.root), "--pid", str(pid)]
+        with open(self.work / "install.log", "w") as log:
+            subprocess.Popen(args + (["--reopen"] if reopen else []), cwd=self.work,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True)
+        return {"started": True}
+
+    def install_now(self, pid: int, reopen: bool) -> None:
+        try:
+            if not wait_until(lambda: not alive(pid), QUIT_WAIT_S):
+                raise UpdateError("Distaph didn't quit, so the update wasn't installed.")
+            with self.lock(wait_s=QUIT_WAIT_S):
+                if not self.wait_until_idle(QUIT_WAIT_S if reopen else None):
+                    return  # opened again meanwhile: the update keeps until next time
+                self.swap()
+        except Exception as e:  # nobody is watching: the app shows it on the next start
+            write_json(self.result_file, {"ok": False, "message": str(e)})
+            raise
+        finally:
+            if reopen:
+                subprocess.run(["open", str(self.root / APP)], check=True)
+
+    def wait_until_idle(self, limit_s: float | None) -> bool:
+        """Wait for the engine and any jobs, which start scripts from the
+        checkout as they go. False if the app was opened again."""
+        start = time.monotonic()
+        while True:
+            app_open, busy = self.processes()
+            if app_open:
+                return False
+            if not busy:
+                return True
+            if limit_s is not None and time.monotonic() - start > limit_s:
+                raise UpdateError("Distaph was still working in the background "
+                                  f"({', '.join(sorted(busy))}), so the update wasn't installed.")
+            time.sleep(0.5)
+
+    def processes(self) -> tuple[bool, set]:
+        ps = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True,
+                            text=True, errors="replace", check=True).stdout
+        app, scripts = f"{self.root}/{APP}/Contents/MacOS/", f"{self.root}/scripts/"
+        app_open, busy = False, set()
+        for line in ps.splitlines():
+            if line.startswith(app):
+                app_open = True
+            elif scripts in line:
+                name = line.split(scripts, 1)[1].split()[0]
+                # Assistants keep `mcp` open for days; it has loaded all it needs.
+                if name not in ("mcp", "update"):
+                    busy.add(name)
+        return app_open, busy
+
+    def swap(self) -> None:
+        ready = read_json(self.ready_file)
+        head = self.commit("HEAD")
+        if not ready or head == ready["commit"]:
+            return  # another installer got here first
+        target = ready["commit"]
+        if not (self.build / APP).is_dir():
+            raise UpdateError("The prepared update is gone. Distaph will prepare it again.")
+        if reason := self.blocked(target):
+            raise UpdateError(reason)
+        # Don't leave a half-done swap behind when the Mac is shutting down.
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(s, signal.SIG_IGN)
+        app, new, old = self.root / APP, self.root / ".Distaph-new.app", self.root / ".Distaph-old.app"
+        for leftover in (new, old):
+            shutil.rmtree(leftover, ignore_errors=True)
+        shutil.move(str(self.build / APP), str(new))
+        # The app first: if this is cut short, the checkout still counts as
+        # out of date and the update is simply done again.
+        had_app = app.exists()
+        if had_app:
+            app.rename(old)
+        try:
+            new.rename(app)
+            self.git("merge", "--quiet", "--ff-only", target)
+        except Exception as e:
+            if had_app:
+                shutil.rmtree(app, ignore_errors=True)
+                old.rename(app)
+            if self.commit("HEAD") != head:
+                self.git("reset", "--quiet", "--keep", head)
+            raise UpdateError(f"The update couldn't be installed, so the version you had was put back.\n{e}")
+        finally:
+            self.ready_file.unlink(missing_ok=True)
+        write_json(self.result_file, {"ok": True, "message": "Distaph was updated."})
+        shutil.rmtree(old, ignore_errors=True)
+        shutil.rmtree(self.build, ignore_errors=True)
+
+    def result(self) -> dict:
+        r = read_json(self.result_file)
+        self.result_file.unlink(missing_ok=True)
+        return r or {"ok": None, "message": None}
+
+    # --------------------------------------------------------------- lock
+
+    @contextlib.contextmanager
+    def lock(self, wait_s: float):
+        with open(self.work / "lock", "w") as f:
+            def take():
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    return False
+            if not wait_until(take, wait_s):
+                raise UpdateError("Another update of Distaph is already under way.")
+            yield
+
+
+def wait_until(check, limit_s: float) -> bool:
+    end = time.monotonic() + limit_s
+    while not check():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def read_json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def write_json(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["status", "check", "prepare", "install", "result", "install-now"])
+    ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent, help=argparse.SUPPRESS)
+    ap.add_argument("--pid", type=int, help="the running app, which the install waits for")
+    ap.add_argument("--reopen", action="store_true", help="open Distaph after installing")
+    a = ap.parse_args()
+    if a.command.startswith("install") and a.pid is None:
+        ap.error("install needs --pid")
+    it = Install(a.root)
+    try:
+        if a.command == "install-now":
+            it.install_now(a.pid, a.reopen)
+            return 0
+        if a.command == "check":
+            if (it.root / ".git").exists():
+                it.fetch()
+            out = it.status()
+        elif a.command == "install":
+            out = it.start_installer(a.pid, a.reopen)
+        else:
+            out = getattr(it, a.command)()
+    except UpdateError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

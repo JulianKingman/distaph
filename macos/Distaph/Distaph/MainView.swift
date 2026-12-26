@@ -31,7 +31,12 @@ struct MainView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 210)
-            .safeAreaInset(edge: .bottom) { LibraryFooter() }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    UpdateReadyButton()
+                    LibraryFooter()
+                }
+            }
         } detail: {
             Group {
                 switch model.section {

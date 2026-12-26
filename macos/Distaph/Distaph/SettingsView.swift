@@ -110,6 +110,8 @@ struct SettingsView: View {
             } header: {
                 Text("Library")
             }
+
+            UpdateSettings()
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")

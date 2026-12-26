@@ -175,6 +175,7 @@ final class AppModel {
     var libraryProjectFilter: String?
 
     let engine = Engine()
+    let updater = Updater()
     /// The window's undo list (Edit › Undo), set by the window.
     var undoManager: UndoManager?
     private var pollTask: Task<Void, Never>?
@@ -189,6 +190,7 @@ final class AppModel {
         }
         appRoot = root
         library = LibraryPointer.current()
+        updater.start(model: self)
         guard LibraryPointer.isLibrary(library) else {
             phase = .needsLibrary
             return
@@ -461,7 +463,7 @@ final class AppModel {
         projects.first { $0.slug == slug }?.title ?? slug
     }
 
-    /// "Kingman Studios › Mask Projections"
+    /// "Example Studio › Stage Lighting"
     func projectPath(_ slug: String) -> String {
         var parts: [String] = []
         var s = ""
